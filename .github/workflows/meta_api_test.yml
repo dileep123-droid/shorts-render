@@ -28,6 +28,7 @@ jobs:
           git remote add origin https://github.com/compnew2006/MetaAI-Free-Hermes-Agent.git
           git fetch -q --depth 1 origin "$HERMES_SHA" && git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$HERMES_SHA"
+          mkdir -p metaai-go/smart-studio/dist && echo dev > metaai-go/smart-studio/dist/dev.txt   # UI bundle not in git; the CLI does not use it
           mkdir -p metaai-go/cmd/apitest && cp "$GITHUB_WORKSPACE/meta_api/apitest_main.go" metaai-go/cmd/apitest/main.go
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.x', cache: false }
