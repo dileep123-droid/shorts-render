@@ -1,0 +1,39 @@
+name: meta-api-test
+
+run-name: meta-api-test ${{ inputs.job }}
+
+# Owner 29 Nov 2026: TEST of direct (no-browser) Meta AI text answers on ONE account. workflow_dispatch only.
+# Answers come from a tiny Go CLI (meta_api/apitest_main.go) built on the MIT metaai-go client, pinned to the commit that was read.
+# This public log prints only states, seconds and counts; cookies / token are masked, prompts and answers live only in private R2.
+
+on:
+  workflow_dispatch:
+    inputs:
+      job: { description: 'R2 key of the test config json', required: true }
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+      CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+      CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+      HERMES_SHA: 182b6b0653cb06a9dbf075fe768e04b1f62140e8
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch metaai-go (pinned commit)
+        run: |
+          git init -q /tmp/hermes && cd /tmp/hermes
+          git remote add origin https://github.com/compnew2006/MetaAI-Free-Hermes-Agent.git
+          git fetch -q --depth 1 origin "$HERMES_SHA" && git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$HERMES_SHA"
+          mkdir -p metaai-go/cmd/apitest && cp "$GITHUB_WORKSPACE/meta_api/apitest_main.go" metaai-go/cmd/apitest/main.go
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26.x', cache: false }
+      - name: build apitest
+        run: cd /tmp/hermes/metaai-go && go build -o /tmp/apitest ./cmd/apitest
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q playwright==1.48.0 boto3 && python -m playwright install --with-deps chromium > /dev/null
+      - run: python meta_api/meta_api_worker.py "${{ inputs.job }}"
