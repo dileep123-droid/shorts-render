@@ -64,12 +64,26 @@ def ensure_mode(pg, it):
         if dbg: r["buttons"] = pg.evaluate(JS_BUTTONS)
         if any(re.match(want, x, re.I) for x in seen): r["mode"] = want + " (already)"
         elif seen:
-            pg.evaluate(JS_CLICK_TEXT, "^(" + "|".join(re.escape(x) for x in seen[:1]) + ")$"); time.sleep(1.5)
+            # owner 29 Nov 06:40: a JS .click() did not open the picker on accounts 2,4-9 (2,018 of 2,528 jobs stayed Instant) -> real mouse clicks
+            try:
+                pg.locator("button,[role=button],[role=combobox]").filter(has_text=re.compile("^\\s*" + re.escape(seen[0]) + "\\s*$", re.I)).first.click(timeout=4000)
+            except Exception:
+                pg.evaluate(JS_CLICK_TEXT, "^(" + "|".join(re.escape(x) for x in seen[:1]) + ")$")
+            time.sleep(1.5)
+            r["menu"] = pg.evaluate(JS_MENU)
             if dbg:
-                r["menu"] = pg.evaluate(JS_MENU)
                 try: put(DIR + "debug/" + it["name"] + "_menu.png", pg.screenshot(full_page=False), "image/png")
                 except Exception: pass
-            got = pg.evaluate(JS_CLICK_TEXT, "^" + want + "\\b"); time.sleep(1.5); r["mode_clicked"] = got
+            got = ""
+            try:
+                loc = pg.locator("[role=menuitem],[role=option],[role=menuitemradio],[role=radio],button,li,div[role]").filter(has_text=re.compile("^\\s*" + want, re.I))
+                for i in range(min(loc.count(), 10)):
+                    e = loc.nth(i)
+                    if e.is_visible():
+                        got = (e.inner_text() or "")[:40]; e.click(timeout=3000); break
+            except Exception: got = ""
+            if not got: got = pg.evaluate(JS_CLICK_TEXT, "^" + want + "\\b")
+            time.sleep(1.5); r["mode_clicked"] = got
             try: pg.keyboard.press("Escape")
             except Exception: pass
             after = pg.evaluate(JS_MODES); r["mode_after"] = after
