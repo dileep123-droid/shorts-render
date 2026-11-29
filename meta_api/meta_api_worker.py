@@ -56,6 +56,8 @@ JS_SOURCES = """()=>{const out=[], seen=new Set(); for (const a of document.quer
   let d=''; try { d=new URL(h).hostname.replace(/^www[.]/,''); } catch(e) {}
   out.push({domain:d, url:h, text:(a.innerText||'').trim().slice(0,120)}); } return out.slice(0,300);}"""
 JS_PAGE = "()=>(document.querySelector('main')||document.body).innerText"
+JS_MAIN_NO_NAV = """()=>{const r=(document.querySelector('main')||document.body).cloneNode(true);
+  r.querySelectorAll('nav,aside,[role=navigation],[role=complementary]').forEach(e=>e.remove()); return r.innerText||'';}"""
 
 def browser(fn):
     from playwright.sync_api import sync_playwright
@@ -102,22 +104,29 @@ def recon(ctx):
         except Exception: pass
     ctx.on("request", on_req)
     pg = ctx.new_page(); pg.on("websocket", on_ws)
-    t = time.time(); pg.goto("https://www.meta.ai/", wait_until="domcontentloaded", timeout=120000); time.sleep(6)
-    R["url_after_load"] = re.sub(r"\?.*", "", pg.url); body = pg.evaluate(JS_PAGE)
-    if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I) or STOP_PAT.search(body[-3000:]):
-        R["stop"] = "login/checkpoint/challenge on home page"; return R
+    def words(where):   # stop words outside the chat-history sidebar (its titles come from our own prompts)
+        try: txt = pg.evaluate(JS_MAIN_NO_NAV).replace("Reply only: OK", "")
+        except Exception: return False
+        m = STOP_PAT.search(txt)
+        if m:
+            R["stop"] = f"stop word '{m.group(0)}' {where}"
+            put("recon_match.json", json.dumps({"where": where, "match": m.group(0), "context": txt[max(0, m.start() - 100):m.end() + 100]}, ensure_ascii=False))
+        return bool(m)
+    t = time.time(); pg.goto("https://www.meta.ai/", wait_until="domcontentloaded", timeout=120000)
     ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
     try: ed.wait_for(state="visible", timeout=60000)
-    except Exception: R["stop"] = "no prompt box"; return R
-    ed.click(); pg.keyboard.insert_text("Reply only: OK"); time.sleep(1.5); pg.keyboard.press("Enter"); ts = time.time()
+    except Exception: R["stop"] = "no prompt box"
+    R["url_after_load"] = re.sub(r"\?.*", "", pg.url); R["load_s"] = round(time.time() - t, 1)
+    if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): R["stop"] = "login/checkpoint url"
+    if R.get("stop") or words("on home page"): return R
+    time.sleep(3); ed.click(); pg.keyboard.insert_text("Reply only: OK"); time.sleep(1.5); pg.keyboard.press("Enter"); ts = time.time()
     got = ""
     while time.time() - ts < 120:
-        time.sleep(3); txt = pg.evaluate(JS_PAGE)
+        time.sleep(3); txt = pg.evaluate(JS_MAIN_NO_NAV)
         if re.search(r"\bOK\b", txt.replace("Reply only: OK", "")): got = "OK seen"; break
-    R["recon_prompt"] = {"answer": got or "no OK within 120 s", "seconds": round(time.time() - ts, 1), "chat_path": urlsplit(pg.url).path[:9] + "..."}
+    R["recon_prompt"] = {"answer": got or "no OK within 120 s", "seconds": round(time.time() - ts, 1), "chat_path": urlsplit(pg.url).path[:8] + "..."}
     time.sleep(5); R["seconds"] = round(time.time() - t, 1)
-    if STOP_PAT.search(pg.evaluate(JS_PAGE)[-2000:].replace("Reply only: OK", "")): R["stop"] = "limit/challenge words after recon prompt"
-    pg.close(); return R
+    words("after recon prompt"); pg.close(); return R
 
 # ---------- B: token page over plain HTTPS ----------
 def token_check():
@@ -126,12 +135,14 @@ def token_check():
     t = time.time()
     try:
         with urllib.request.urlopen(urllib.request.Request("https://www.meta.ai/", headers=hdr), timeout=60) as f:
-            code, html = f.status, f.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e: code, html = e.code, ""
+            code, html, final = f.status, f.read().decode("utf-8", "replace"), f.geturl()
+    except urllib.error.HTTPError as e: code, html, final = e.code, "", ""
     except Exception as e: return {"ok": False, "err": scrub(type(e).__name__ + " " + str(e))}
     m = re.search(r'accessToken\\?"?:\\?"?(ecto1:[A-Za-z0-9_-]+)', html)
     r = {"http": code, "bytes": len(html), "seconds": round(time.time() - t, 2), "token_found": bool(m),
-         "challenge": bool(re.search(r"executeChallenge|__rd_verify", html)), "login_wall": bool(re.search(r'"is_logged_in":false|/login/\?next', html))}
+         "challenge": bool(re.search(r"executeChallenge|__rd_verify", html)), "login_wall": bool(re.search(r'"is_logged_in":false|/login/\?next', html)),
+         "final_path": re.sub(r"\?.*", "", final)[:60], "title": (re.search(r"<title[^>]*>([^<]{0,80})", html) or [None, ""])[1],
+         "has_executeChallenge": "executeChallenge" in html, "has_rd_verify": "__rd_verify" in html, "has_lexical_or_next": "_next/static" in html}
     if m: mask(m.group(1)); r["token"] = m.group(1)
     r["ok"] = code == 200 and bool(m) and not r["challenge"]
     return r
@@ -159,6 +170,10 @@ def telugu_share(s):
     return round(sum(1 for ch in L if "ఀ" <= ch <= "౿") / max(1, len(L)), 2)
 
 try:
+    # B first: a single plain GET before any browser touches meta.ai, so the result shows what a non-browser client really gets
+    tk = token_check(); TOKEN = tk.pop("token", ""); SUMMARY["phases"]["token"] = tk; save_summary()
+    log("TOKEN page: http", tk.get("http"), "bytes", tk.get("bytes"), "token found", tk.get("token_found"), "challenge", tk.get("challenge"),
+        "login wall", tk.get("login_wall"), tk.get("err", ""))
     if CFG.get("recon", True):
         rc = browser(recon); putj("recon.json", rc)
         SUMMARY["phases"]["recon"] = {"stop": rc.get("stop", ""), "ws": [w["host_path"] for w in rc.get("ws", [])],
@@ -167,11 +182,8 @@ try:
         log("RECON ws:", ", ".join(sorted(set(w["host_path"] for w in rc.get("ws", [])))) or "none",
             "| clippy params match metaai-go:", SUMMARY["phases"]["recon"]["ws_params_match"], "| graphql ops:", len(rc.get("graphql", {})),
             "| recon prompt:", (rc.get("recon_prompt") or {}).get("answer"), "| stop:", rc.get("stop", "-"))
-        if rc.get("stop"): SUMMARY["stop"] = "recon: " + rc["stop"]; raise SystemExit
-    tk = token_check(); TOKEN = tk.pop("token", ""); SUMMARY["phases"]["token"] = tk
-    log("TOKEN page: http", tk.get("http"), "bytes", tk.get("bytes"), "token found", tk.get("token_found"), "challenge", tk.get("challenge"),
-        "login wall", tk.get("login_wall"), tk.get("err", ""))
     if not tk.get("ok"): SUMMARY["stop"] = "token page not usable (see summary.phases.token) - not bypassing"; raise SystemExit
+    if CFG.get("recon", True) and rc.get("stop"): SUMMARY["stop"] = "recon: " + rc["stop"]; raise SystemExit
     cn = ask("Reply with exactly one word: OK", None, 180); SUMMARY["phases"]["canary"] = {k: v for k, v in cn.items() if k != "text"}
     SUMMARY["phases"]["canary"]["answer"] = (cn.get("text") or "")[:80]
     log("CANARY ok", cn.get("ok"), "first", cn.get("t_first"), "s total", cn.get("t_total"), "s chars", len(cn.get("text") or ""), "err", cn.get("err") or "-")
