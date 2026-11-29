@@ -60,7 +60,9 @@ def ensure_mode(pg, it):
     if not want: return
     r = R[it["name"]]; dbg = DEBUG["n"] < 3; DEBUG["n"] += 1
     try:
-        seen = pg.evaluate(JS_MODES); r["mode_before"] = seen
+        seen = pg.evaluate(JS_MODES)
+        if not seen: time.sleep(5); seen = pg.evaluate(JS_MODES)
+        r["mode_before"] = seen
         if dbg: r["buttons"] = pg.evaluate(JS_BUTTONS)
         if any(re.match(want, x, re.I) for x in seen): r["mode"] = want + " (already)"
         elif seen:
@@ -150,7 +152,10 @@ with sync_playwright() as p:
         if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); return None
         ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
         try: ed.wait_for(state="visible", timeout=60000)
-        except Exception: set_state(it, "NO PROMPT BOX (logged out or checkpoint?)", pg); close(pg); return None
+        except Exception:
+            try:   # owner 29 Nov 07:00: slow home page -> reload once before stopping the account
+                pg.reload(wait_until="domcontentloaded", timeout=120000); time.sleep(6); ed.wait_for(state="visible", timeout=60000)
+            except Exception: set_state(it, "NO PROMPT BOX (logged out or checkpoint?)", pg); close(pg); return None
         try: li = pg.evaluate("()=>[...document.querySelectorAll('a,button,[role=button]')].some(b=>/^(log in|login|sign in)$/i.test((b.innerText||'').trim()))")
         except Exception: li = False
         if li: set_state(it, "LOGGED OUT (log-in button on page)", pg); close(pg); return None
