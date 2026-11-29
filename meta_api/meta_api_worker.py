@@ -136,7 +136,10 @@ def token_check():
     try:
         with urllib.request.urlopen(urllib.request.Request("https://www.meta.ai/", headers=hdr), timeout=60) as f:
             code, html, final = f.status, f.read().decode("utf-8", "replace"), f.geturl()
-    except urllib.error.HTTPError as e: code, html, final = e.code, "", ""
+    except urllib.error.HTTPError as e:   # a 403 still carries a page (e.g. Meta's JS challenge) - classify it
+        try: html = e.read().decode("utf-8", "replace")
+        except Exception: html = ""
+        code, final = e.code, ""
     except Exception as e: return {"ok": False, "err": scrub(type(e).__name__ + " " + str(e))}
     m = re.search(r'accessToken\\?"?:\\?"?(ecto1:[A-Za-z0-9_-]+)', html)
     r = {"http": code, "bytes": len(html), "seconds": round(time.time() - t, 2), "token_found": bool(m),
