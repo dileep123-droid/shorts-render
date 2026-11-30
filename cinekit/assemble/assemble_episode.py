@@ -50,8 +50,11 @@ WORD_ELEMENT = {"SMOKE": "smoke_wipe", "PAPER": "paper_tear", "TEAR": "paper_tea
 
 def sh(cmd, quiet=False):
     r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:   # one retry: a crashed (not a bad) command often passes the second time
+        print("ffmpeg failed (rc", r.returncode, ") - retrying once:", r.stderr[-300:], flush=True)
+        r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        print("FAILED:", " ".join(cmd)[:600], "\n", r.stderr[-2500:], flush=True); raise SystemExit(2)
+        print("FAILED:", " ".join(cmd)[:4000], "\n", r.stderr[-2500:], flush=True); raise SystemExit(2)
     return r
 
 def probe_len(p):
@@ -235,7 +238,7 @@ def cmd_plan(shots_json, timing_json, size="1920x1080", meta="", out=None):
             s["section_start"] = True
             sc = secs.get(s["section_id"], {})
             if sc.get("card_id"):   # rendered chapter card (kinetic_text "chapter", alpha) on the chapter's first shot; text fallback if not rendered
-                s["overlays"] = [{"src": f"s2work/cinekit/cards/{sc['card_id']}.mov", "at": 0, "dur": min(2.6, s["L"]), "fallback_text": sc.get("card")}] + s["overlays"]
+                s["overlays"] = [{"src": f"{J.get('cards_prefix', 's2work/cinekit/cards/')}{sc['card_id']}.mov", "at": 0, "dur": min(2.6, s["L"]), "fallback_text": sc.get("card")}] + s["overlays"]
                 sc["card_mov"] = True
         # PAUSE before a reveal paragraph (script "[PAUSE 2s]") -> music+SFX silence before its first shot, braam on the cut
         p = P[s["para"]]
@@ -352,9 +355,12 @@ def cmd_plan(shots_json, timing_json, size="1920x1080", meta="", out=None):
                       "silences": [list(s) for s in silences]},
             "rules": {"effects": sum(1 for s in shots[1:] if s["kind"] in CK.EFFECT_KINDS), "shots": len(shots),
                       "hard_cut_share": round(sum(1 for s in shots[1:] if s["kind"] == "cut") / max(1, len(shots) - 1), 3)}}
-    plan["assets"] = sorted(set([s["src"] for s in segs if s.get("src")] + [o["src"] for o in ov if o.get("src")] + [o["key"] for o in ov if o.get("key")] +
-                                ([face_clip] if face_clip else []) + [m["src"] for m in music] + [plan["audio"]["voice"]] +
-                                ([avail["grunge_title_bg"]] if "grunge_title_bg" in avail else [])))
+    # brand (owner rules: Dileep Explains logo top-right like the Shorts + see-through channel name drifting on GLOBAL time, never a fixed tag)
+    plan["brand"] = J.get("brand") or {"logo": "s2work/shorts1/brand/dk_new_logo.png", "wm": "s2work/shorts1/brand/dileep_explains_wm.png",
+                                         "logo_w": 130, "logo_op": 0.9, "wm_w": 420, "wm_op": 0.25, "wm_hop": 7.0}
+    plan["assets"] = sorted(x for x in set([plan["brand"].get("logo"), plan["brand"].get("wm")] + [s["src"] for s in segs if s.get("src")] + [o["src"] for o in ov if o.get("src")] + [o["key"] for o in ov if o.get("key")] +
+                                ([face_clip] if face_clip else []) + [m["src"] for m in music] + ([plan["audio"]["voice"]] if plan["audio"]["voice"] != "SILENT" else []) +
+                                ([avail["grunge_title_bg"]] if "grunge_title_bg" in avail else [])) if x)
     out = out or os.path.join(os.path.dirname(os.path.abspath(shots_json)), "plan.json")
     json.dump(plan, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("plan:", out, "| D", round(D, 1), "s | shots", len(shots), "| effects", plan["rules"]["effects"], "| hard cuts", plan["rules"]["hard_cut_share"],
@@ -380,7 +386,7 @@ def write_ass(path, W, H, events):
     s = H / 1080
     head = ("[Script Info]\nScriptType: v4.00+\nPlayResX: %d\nPlayResY: %d\nWrapStyle: 2\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Tag,Noto Sans,%d,&H40FFFFFF,&H00FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,9,%d,%d,%d,1\n"
+            "Style: Tag,Noto Sans,%d,&H40FFFFFF,&H00FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,7,%d,%d,%d,1\n"
             "Style: Label,Noto Sans,%d,&H00000000,&H00000000,&H0028C9FF,&H00000000,1,0,0,0,100,100,1,0,3,10,0,1,%d,%d,%d,1\n"
             "Style: Title,Noto Sans,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&HA0000000,1,0,0,0,100,100,6,0,1,0,6,5,0,0,0,1\n"
             "Style: Sub,Noto Sans,%d,&H0028C9FF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,10,0,1,0,3,5,0,0,0,1\n"
@@ -392,11 +398,14 @@ def write_ass(path, W, H, events):
         for a, b, style, txt, extra in events:
             f.write(f"Dialogue: 0,{ass_time(a)},{ass_time(b)},{style},,0,0,0,,{{\\fn{font_for(txt)}}}{extra}{ass_esc(txt)}\n")
 
+REPORT = {"missing": [], "short": [], "overlay_missing": []}
 def render_segment(s, plan, T, i):
     W, H = plan["W"], plan["H"]; out = f"{T}/s{i:04d}.mp4"; nf = s["nf"]; L = nf / FPS
     p = asset(s.get("src")) if s.get("src") else None
     missing = s["type"] == "shot" and s.get("stype") not in ("black", "plate") and not (p and os.path.exists(p))
-    if missing: print(f"  MISSING asset for {s.get('id')}: {s.get('src')} -> dark plate fallback", flush=True)
+    if missing:
+        print(f"  MISSING asset for {s.get('id')}: {s.get('src')} -> dark plate fallback", flush=True)
+        REPORT["missing"].append({"id": s.get("id"), "src": s.get("src"), "stype": s.get("stype"), "need": round(s["L"] + 0.6, 2)})
     if s["type"] in ("chapter",) or s.get("stype") == "black" or (s.get("stype") == "plate" and s.get("plate") == "black"):
         sh([FF, "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={FPS}:d={L + 0.1:.3f}", "-frames:v", str(nf),
             "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", out]); return out
@@ -420,7 +429,8 @@ def render_segment(s, plan, T, i):
     still = p.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
     st_ = s.get("stype"); z = {"map": 0.0, "presenter": 0.03, "parallax": 0.0, "card": 0.0}.get(st_, 0.09)
     Ls = s["L"]
-    zexp = {"in": f"1+{z}*t/{Ls:.3f}", "out": f"1+{z}-{z}*t/{Ls:.3f}"}.get(s.get("move"), f"1+{z}") if z else "1"
+    # min(t/L,1): the rendered shot runs past its slot (xfade overlap + tpad), and a zoom-out below 1.0 made the frame smaller than the crop
+    zexp = {"in": f"1+{z}*min(t/{Ls:.3f},1)", "out": f"1+{z}-{z}*min(t/{Ls:.3f},1)"}.get(s.get("move"), f"1+{z}") if z else "1"
     xexp = "(iw-ow)/2"
     if still:
         src = ["-loop", "1", "-t", f"{L + 1:.3f}", "-i", p]; fill = ""
@@ -431,6 +441,8 @@ def render_segment(s, plan, T, i):
             f = min(1.5, L / avail); fill = f"setpts={f:.4f}*(PTS-STARTPTS),"
             if avail * f < L - 0.05: fill += "split[fw][bw];[bw]reverse[rv];[fw][rv]concat=n=2:v=1:a=0,"
             print(f"  short clip {s.get('id')}: needs {L:.2f}s from {at:.2f}, has {avail:.2f}s (x{f:.2f}{' + boomerang' if 'reverse' in fill else ''})", flush=True)
+            REPORT["short"].append({"id": s.get("id"), "src": s.get("src"), "need": round(L + 0.6, 2), "have": round(avail, 2), "slow": round(f, 2),
+                                    "boomerang": "reverse" in fill})
         fill += f"tpad=stop_mode=clone:stop_duration={L + 0.5:.2f},"
         src = ["-ss", f"{at:.3f}", "-t", f"{avail:.3f}", "-i", p]
     hit = s["mood"] == "danger" and s["kind"] in ("flash", "glitch")
@@ -452,7 +464,7 @@ def cmd_chunk(plan_json, k, T=None):
     used_el = {round(s["t0"], 3) for s in segs if s.get("element_used")}
     fl = [(starts[j] / FPS, kinds[j]) for j, s in enumerate(segs) if j and kinds[j] in ("flash", "leak") and round(s["t0"], 3) not in used_el]
     open(f"{T}/join.txt", "w").write(CK.join_graph(len(parts), kinds, starts, fl, Dc, W, H))
-    sh([FF, "-y", "-loglevel", "error"] + sum((["-i", p] for p in parts), []) + ["-filter_complex_script", f"{T}/join.txt", "-map", "[bg]",
+    sh([FF, "-y", "-loglevel", "error"] + sum((["-i", p] for p in parts), []) + ["-/filter_complex", f"{T}/join.txt", "-map", "[bg]",
        "-r", str(FPS), "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p", f"{T}/bg.mp4"])
     # overlay pass: Meta elements (blend), alpha cards, face circle, ASS text (AI tag, labels, chapter card, title)
     t0c, t1c = F0 / FPS, Fend / FPS
@@ -479,6 +491,7 @@ def cmd_chunk(plan_json, k, T=None):
             p = asset(o["src"])
             if not (p and os.path.exists(p)):
                 print("  missing overlay", o["src"], "-> text fallback" if o.get("fallback_text") else "")
+                REPORT["overlay_missing"].append(o["src"])
                 if o.get("fallback_text"): fallback_ev.append((a, b, "Chapter", o["fallback_text"], r"{\fad(150,200)}"))
                 continue
             ins += ["-i", p]; skip = max(0.0, t0c - o["t0"])
@@ -499,6 +512,24 @@ def cmd_chunk(plan_json, k, T=None):
         ox = f"{mx}" if "left" in fc.get("pos", "bottom-right") else f"W-w-{mx}"; oy = f"{my}" if "top" in fc.get("pos", "") else f"H-h-{my}"
         g.append(f"{cur}[fc{e}]overlay=x={ox}:y={oy}:eof_action=pass:repeatlast=0[fa{e}];[fa{e}][rg{e}]overlay=x={ox}:y={oy}:eof_action=pass:repeatlast=0[fo{e}]")
         cur = f"[fo{e}]"; q += 1
+    # brand layer (Shorts look): DK logo top-right + see-through "Dileep Explains" drifting along a ring on GLOBAL time (t + chunk start), so it never
+    # jumps at a chunk seam; eased hop to a new ring position every wm_hop s; hidden on card / map / title / chapter segments (off text panels)
+    B = plan.get("brand") or {}
+    lg, wm = asset(B.get("logo")), asset(B.get("wm"))
+    if lg and os.path.exists(lg):
+        ins += ["-loop", "1", "-i", lg]
+        g.append(f"[{q}:v]scale={int(B.get('logo_w', 130))}:-1,format=rgba,colorchannelmixer=aa={float(B.get('logo_op', 0.9)):.2f}[lgo]")
+        g.append(f"{cur}[lgo]overlay=x=W-w-40:y=34:shortest=1:eof_action=repeat[blg]"); cur = "[blg]"; q += 1
+    if wm and os.path.exists(wm):
+        ins += ["-loop", "1", "-i", wm]; hp = float(B.get("wm_hop", 7.0)); G = f"(t+{t0c:.4f})"
+        n_, u_ = f"floor({G}/{hp})", f"({G}/{hp}-floor({G}/{hp}))"; e_ = f"({u_}*{u_}*(3-2*{u_}))"
+        th0 = f"({n_}*1.1+0.6*sin({n_}*2.3))"; th1 = f"(({n_}+1)*1.1+0.6*sin(({n_}+1)*2.3))"; th = f"({th0}+({th1}-{th0})*{e_})"
+        off = [(max(0.0, s["t0"] - t0c), min(Dc, s["t0"] - t0c + s["L"])) for s in segs
+               if s["type"] != "shot" or s.get("stype") in ("card", "plate", "map", "black")]
+        en = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in off if b > a)
+        g.append(f"[{q}:v]scale={int(B.get('wm_w', 420))}:-1,format=rgba,colorchannelmixer=aa={float(B.get('wm_op', 0.25)):.2f}[wmk]")
+        g.append(f"{cur}[wmk]overlay=x='(W-w)/2+(W-w)*0.42*cos({th})':y='(H-h)/2+(H-h)*0.40*sin({th})':eval=frame:shortest=1:eof_action=repeat"
+                 + (f":enable='not({en})'" if en else "") + "[bwm]"); cur = "[bwm]"; q += 1
     ev = list(fallback_ev)
     for s in segs:
         a = s["t0"] - t0c; b = a + s["L"]
@@ -522,8 +553,13 @@ def cmd_chunk(plan_json, k, T=None):
     g.append(f"{cur}{(vf_tail + ',') if vf_tail else ''}trim=end_frame={Fend - F0},format=yuv420p[v]")
     open(f"{T}/ov.txt", "w", encoding="utf-8").write(";\n".join(g))
     out = f"chunks/c{int(k):03d}.mp4"
-    sh([FF, "-y", "-loglevel", "error"] + ins + ["-filter_complex_script", f"{T}/ov.txt", "-map", "[v]", "-frames:v", str(Fend - F0)] + ENC + [out])
+    sh([FF, "-y", "-loglevel", "error"] + ins + ["-/filter_complex", f"{T}/ov.txt", "-map", "[v]", "-frames:v", str(Fend - F0)] + ENC + [out])
     print("chunk", k, "frames", Fend - F0, "->", out, round(probe_len(out), 3), "s", flush=True)
+    # small proof for the laptop (no video download): contact sheet of 15 frames + the missing/short report of this chunk
+    sh([FF, "-y", "-loglevel", "error", "-i", out, "-vf", f"fps={15 / max(1.0, Dc):.5f},scale=384:-2,tile=5x3", "-frames:v", "1", "-q:v", "4",
+        f"chunks/c{int(k):03d}_sheet.jpg"])
+    REPORT.update(k=int(k), t0=round(t0c, 3), t1=round(t1c, 3), frames=Fend - F0, dur=round(probe_len(out), 3))
+    json.dump(REPORT, open(f"chunks/c{int(k):03d}.json", "w"), indent=1)
 
 # ---------------------------------------------------------------- MIX (whole timeline, memory-mapped blocks) --------------------------------------
 def _decode(path, raw, ch, extra=None):
@@ -539,10 +575,13 @@ def cmd_mix(plan_json, T="work_mix", duck_db=-5.0):
     -10 dB), 1.5 s crossfades, voice-activity ducking duck_db (attack 0.6 / release 0.1 per 50 ms, -42 dB gate, as episode_assemble.py);
     SFX from the plan; silence windows mute music+SFX (+ voice in the title/chapter black); look-ahead limiter 0.89. Block-wise, ~100 MB RAM."""
     plan = json.load(open(plan_json, encoding="utf-8")); A = plan["audio"]; D = plan["D"]; n = int(round(D * SR)); os.makedirs(T, exist_ok=True)
-    vsrc = asset(A["voice"]); m = _lufs(vsrc)
-    sh([FF, "-y", "-loglevel", "error", "-i", vsrc, "-af", f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
-        f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true,aresample={SR}", "-ac", "1", f"{T}/voice_n.wav"])
-    vraw = _decode(f"{T}/voice_n.wav", f"{T}/voice.f32", 1)
+    if A["voice"] == "SILENT":   # placeholder test (no voice yet): a silent voice track of the planned length, made here on the runner
+        vraw = np.zeros(n, np.float32)
+    else:
+        vsrc = asset(A["voice"]); m = _lufs(vsrc)
+        sh([FF, "-y", "-loglevel", "error", "-i", vsrc, "-af", f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+            f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true,aresample={SR}", "-ac", "1", f"{T}/voice_n.wav"])
+        vraw = _decode(f"{T}/voice_n.wav", f"{T}/voice.f32", 1)
     V = np.memmap(f"{T}/vm.f32", dtype=np.float32, mode="w+", shape=(n,))
     for src0, src1, dst0 in A["vmap"]:
         i0 = int(round(src0 * SR)); i1 = len(vraw) if src1 is None else min(len(vraw), int(round(src1 * SR))); d0 = int(round(dst0 * SR))
@@ -568,6 +607,32 @@ def cmd_mix(plan_json, T="work_mix", duck_db=-5.0):
         g = b["lufs"] - float(_lufs(p)["input_i"])
         raw = _decode(p, f"{T}/bed{q}.f32", 2, ["-stream_loop", "-1", "-t", f"{dur:.3f}"])
         beds.append((int(round(b["t0"] * SR)), raw, np.float32(10 ** (g / 20))))
+    # 30 Nov: natural clip ambience bus (plan audio.amb = [{t0, L, src, at, db}]): each shot's own clip sound (stills: a nearby clip's),
+    # RMS-normalised to db (dBFS, default -27), 0.25 s fades, ducked by audio.amb_duck_db (default -4) under the voice
+    amb_bus = np.memmap(f"{T}/amb.f32", dtype=np.float32, mode="w+", shape=(n, 2)) if A.get("amb") else None
+    for q, a_ in enumerate(A.get("amb") or []):
+        p = asset(a_["src"])
+        if not (p and os.path.exists(p)): continue
+        L = float(a_["L"]) + 0.5; i0 = int(round(float(a_["t0"]) * SR))
+        if i0 >= n: continue
+        try:
+            raw = f"{T}/amb_tmp.f32"
+            if os.path.exists(raw): os.remove(raw)
+            r = subprocess.run([FF, "-y", "-loglevel", "error", "-stream_loop", "-1", "-ss", f"{float(a_.get('at') or 0):.3f}", "-i", p, "-t", f"{L:.3f}", "-vn",
+                                "-f", "f32le", "-ac", "2", "-ar", str(SR), raw], capture_output=True)
+            if r.returncode or not os.path.exists(raw) or os.path.getsize(raw) < 1000: continue
+            y = np.fromfile(raw, dtype=np.float32).reshape(-1, 2)
+        except Exception as ex:
+            print("  amb skip", a_["src"], type(ex).__name__); continue
+        rms = float(np.sqrt(np.mean(np.square(y)) + 1e-12))
+        if rms < 1e-4: continue
+        y = y * np.float32(min(4.0, 10 ** (float(a_.get("db", -27.0)) / 20) / rms))
+        f = min(len(y) // 2, int(0.25 * SR)); env = np.ones(len(y), np.float32)
+        if f: env[:f] = np.linspace(0, 1, f); env[-f:] = np.linspace(1, 0, f)
+        e = min(n, i0 + len(y)); amb_bus[i0:e] += y[:e - i0] * env[:e - i0, None]
+    if amb_bus is not None: amb_bus.flush(); print("ambience clips", len(A.get("amb") or []), flush=True)
+    amb_duck = (10 ** (float(A.get("amb_duck_db", -4.0)) * sm / 20)).astype(np.float32)
+    duck_h = (10 ** (float(A.get("music_duck_db", duck_db)) * sm / 20)).astype(np.float32)
     man = sfx_manifest(); cache = {}
     def sfx(nm):
         if nm not in cache:
@@ -586,6 +651,7 @@ def cmd_mix(plan_json, T="work_mix", duck_db=-5.0):
             env = np.minimum(1.0, np.minimum(idx / xf, (len(raw) - idx) / xf)).astype(np.float32)   # 1.5 s crossfades between section beds
             bus[a - b0:e - b0] += seg * env[:, None]
         bus *= (duck_h[hh] * gate_bed[hh] * gate_all[hh])[:, None]
+        if amb_bus is not None: bus += np.array(amb_bus[b0:b1]) * (amb_duck[hh] * gate_all[hh])[:, None]
         fx = np.zeros((L, 2), np.float32)
         for st, nm, gn in A["sfx"]:
             i0 = int(round(st * SR))
@@ -614,6 +680,17 @@ def cmd_concat(plan_json):
     sh([FF, "-y", "-loglevel", "error", "-i", f"{ep}_master.mp4", "-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "24", "-preset", "veryfast",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", f"{ep}_master_720.mp4"])
     d = probe_len(f"{ep}_master.mp4"); print("master", f"{ep}_master.mp4", round(d, 2), "s (plan", plan["D"], ")")
+    rep = {"episode": ep, "plan_D": plan["D"], "master_s": round(d, 3), "missing": [], "short": [], "overlay_missing": [], "chunks": []}
+    for c in plan["chunks"]:
+        f = f"chunks/c{c['k']:03d}.json"
+        if os.path.exists(f):
+            r = json.load(open(f)); rep["chunks"].append({x: r.get(x) for x in ("k", "t0", "t1", "frames", "dur")})
+            for x in ("missing", "short", "overlay_missing"): rep[x] += r.get(x, [])
+    rep["overlay_missing"] = sorted(set(rep["overlay_missing"]))
+    o = subprocess.run([FF, "-hide_banner", "-i", f"{ep}_master.mp4", "-map", "0:a", "-af", "ebur128=framelog=quiet", "-f", "null", "-"], capture_output=True, text=True).stderr
+    rep["lufs"] = float((re.findall(r"I:\s+(-?[\d.]+) LUFS", o) or ["nan"])[-1])
+    json.dump(rep, open(f"{ep}_report.json", "w"), indent=1)
+    print("REPORT missing", len(rep["missing"]), "| short", len(rep["short"]), "| overlay missing", len(rep["overlay_missing"]), "| LUFS", rep["lufs"])
     if abs(d - plan["D"]) > 0.2: print("WARNING: master length differs from plan by", round(d - plan["D"], 2), "s")
 
 # ---------------------------------------------------------------- FIXTURE from the script (test input; the real shots.json comes from the planner) --
