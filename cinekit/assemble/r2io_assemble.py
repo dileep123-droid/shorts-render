@@ -38,7 +38,7 @@ def get(k, f):
     chk_read(k); os.makedirs(os.path.dirname(os.path.abspath(f)), exist_ok=True); s3().download_file(BUCKET, k, f)
 def put(f, k):
     chk_write(k)
-    ct = {"mp4": "video/mp4", "json": "application/json", "wav": "audio/wav", "mov": "video/quicktime"}.get(f.rsplit(".", 1)[-1], "application/octet-stream")
+    ct = {"mp4": "video/mp4", "json": "application/json", "jpg": "image/jpeg", "wav": "audio/wav", "mov": "video/quicktime"}.get(f.rsplit(".", 1)[-1], "application/octet-stream")
     s3().upload_file(f, BUCKET, k, ExtraArgs={"ContentType": ct}); print("uploaded", k, os.path.getsize(f), "bytes")
 def ls(prefix):
     chk_read(prefix); out, tok = [], None
@@ -70,13 +70,14 @@ def chunk_keys(plan, k):
     keys += [o.get("key") for o in plan["overlays"] if o["kind"] == "element" and o["t0"] < t1 and o["t0"] + o["dur"] > t0]
     keys += [f["src"] for f in plan["face"] if f["t0"] < t1 and f["t1"] > t0]
     if any(s["type"] == "title" or s.get("stype") == "plate" for s in segs): keys.append((plan.get("elements") or {}).get("grunge_title_bg"))
+    keys += [(plan.get("brand") or {}).get(x) for x in ("logo", "wm")]   # brand layer (logo + drifting channel name) on every chunk
     return keys
 
 def stage(plan_json, ep):
     """upload local files referenced by the plan to s2work/cinekit/assemble/<ep>/in/ and rewrite their keys; then the plan itself."""
     P = json.load(open(plan_json, encoding="utf-8")); base = f"{WRITE_OK}{ep}/in/"; m = {}
     def up(p):
-        if not p or p.startswith("s2work/"): return p
+        if not p or p.startswith("s2work/") or p == "SILENT": return p   # SILENT = placeholder voice, made on the runner
         if p not in m:
             k = base + os.path.basename(p); put(p, k); m[p] = k
         return m[p]
@@ -85,7 +86,7 @@ def stage(plan_json, ep):
     for f in P["face"]: f["src"] = up(f["src"])
     for b in P["audio"]["music"]: b["src"] = up(b["src"])
     P["audio"]["voice"] = up(P["audio"]["voice"])
-    P["assets"] = sorted(set(up(a) for a in P["assets"]))
+    P["assets"] = sorted(set(up(a) for a in P["assets"] if a))
     out = plan_json.replace(".json", "_r2.json"); json.dump(P, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     put(out, f"{WRITE_OK}{ep}/plan.json"); print("staged", len(m), "files; plan ->", f"{WRITE_OK}{ep}/plan.json")
 
