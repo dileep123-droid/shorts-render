@@ -266,10 +266,17 @@ with sync_playwright() as p:
         for it in group:
             pg = None
             try:
-                pg = ctx.new_page(); pg.set_default_timeout(90000); pg.goto(it["chat"], wait_until="domcontentloaded", timeout=120000)
-                if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); continue
+                pg = ctx.new_page(); pg.set_default_timeout(90000); pg.goto(it["chat"], wait_until="commit", timeout=120000)   # 30 Nov owner 'faster': all tabs load in parallel
                 tabs.append((it, pg))
             except Exception as e: log(it["name"], "collect retry", type(e).__name__); close(pg)
+        ok = []
+        for it, pg in tabs:
+            try:
+                pg.wait_for_load_state("domcontentloaded", timeout=120000)
+                if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); continue
+                ok.append((it, pg))
+            except Exception as e: log(it["name"], "collect retry", type(e).__name__); close(pg)
+        tabs = ok
         time.sleep(6)
         first = {}
         for it, pg in tabs:
@@ -306,6 +313,7 @@ with sync_playwright() as p:
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
+            if not it.get("finished"): it["next_check"] = time.time() + 45
             close(pg)
 
     def claim():
@@ -336,10 +344,12 @@ with sync_playwright() as p:
             for it in fresh:
                 if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
         if STOP["v"]: break
-        due = [it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and time.time() - it["sent_t"] > 25]
-        if due and time.time() - last_collect > 15:
+        now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
+        due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > 90 and it.get("next_check", 0) <= now_],
+                     key=lambda x: x["sent_t"])
+        if due and time.time() - last_collect > 10:
             last_collect = time.time()
-            for i in range(0, len(due), TABS):
+            for i in range(0, min(len(due), 2 * TABS), TABS):
                 collect_group(due[i:i + TABS])
                 if STOP["v"]: break
         heartbeat()
@@ -348,7 +358,7 @@ with sync_playwright() as p:
         if not claiming() and not open_: break
         if not open_ and time.time() - last_act > IDLE: log("idle", CFG.get("idle_min", 20), "min: exit"); break
         if time.time() - T0 > HARD: break
-        time.sleep(random.uniform(5, 10))
+        time.sleep(random.uniform(2, 4))
     for it in ITEMS.values():
         if not it.get("finished"):
             R[it["name"]]["state"] = "SENT, NOT COLLECTED" if it.get("chat") else "NOT STARTED (worker exit)"; save_item(it)
