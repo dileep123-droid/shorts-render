@@ -8,15 +8,6 @@
 #             (same length in two reads and two rounds, no Stop button) -> <out>answer.md, links.json, page_full.txt, result.json.
 #   Exits after idle_min (20) with nothing to do. <dir>heartbeat.json every loop. <dir>STOP_ALL or <dir>STOP_<name> (R2) -> stop claiming, finish collecting, exit. Logged out / checkpoint / limit -> exit at once.
 # This public log prints only item names, states and counts; prompts, chat links and answers live only in the private R2 bucket.
-# PIPELINE items (owner 30 Nov 'director-style'): {"name", "out", "pipeline": [step, ...], "pipe_max_min"?, "mode"?, "method"?}
-#   step = {"name", "fanout": [prompt, ...]}  (all sent at once in parallel tabs)
-#       or {"name", "template": "...{PREV}...{PREV_ALL}...{STEP:<name>}..."}  (one prompt built here from earlier answers)
-#   optional per step: max_min, retries (fanout 1 / template 2), min_ok (fanout min(3, n) / template 1), min_chars (50),
-#       extract: "lines12" (keep only the Telugu script lines, numbering stripped; "marker": regex -> only the text after its last match)
-#   template tokens: {PREV} {PREV_ALL} {STEP:<name>} {ANS:<name>:<i>} {ANS:<name>:<i>:<max chars>} (i = 1-based prompt index)
-#   The steps run in order INSIDE this worker (no laptop round trip): each prompt is an ordinary child item (same send / nudge /
-#   stable logic), failed children are retried here with the next send method, usable answers go to <out><step>/<i>.md and
-#   <out>pipe.json; <out>result.json says DONE (final answer in <out>answer.md) only when the whole pipeline is done.
 import json, os, re, sys, time, random
 import boto3
 from botocore.config import Config
@@ -140,121 +131,10 @@ def close(pg):
 def heartbeat(extra=None):
     hb = {"t": time.time(), "at": time.strftime("%F %T"), "minutes": round((time.time() - T0) / 60, 1), "account": ACCOUNT, "tabs": TABS,
           "open": sum(1 for it in ITEMS.values() if not it.get("finished")), **CNT, "account_stop": STOP["v"], "claiming": claiming()}
-    hb["name"] = CFG.get("name"); hb["caps"] = ["pipeline"]   # lane feeds pipeline jobs only to workers that show this
-    hb["pipes"] = sum(1 for P_ in PIPES.values() if not P_.get("finished"))
+    hb["name"] = CFG.get("name")
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
 def claiming(): return not STOP["v"] and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
-
-# ---------------- pipeline engine (owner 30 Nov 'director-style') ----------------
-PIPES = {}; SENDQ = []   # pipeline parents by name; children waiting to be sent (sent even after STOP_<name>, so claimed pipelines finish)
-UI_RX = re.compile(r"(?im)^[ \t]*(?:Answered with \d+ sub-?agents?|Show thinking|Hide thinking|Thought for [^\n]{0,40}|Thinking(?:\.{0,3}| for [^\n]{0,30}))[ \t]*$\n?")
-HDR_RX = re.compile(r"\s*Answered with \d+ sub-?agents?[ \t]*\n((?:[ \t]*[^\n]{1,80}?(?:researcher|research|comparables|checker|agent|analyst|verifier|times|algorithm)[ \t]*\n)*)", re.I)
-RETRY_METHODS = ["paste", "parts", "paste"]
-def clean_ans(t):   # same clean-up the laptop applies before an answer is used (lane UI_LINES + chain.clean_ui)
-    t = (t or "").strip(); m = HDR_RX.match(t)
-    if m: t = t[m.end():]
-    return UI_RX.sub("", t).strip()
-def block(answers):   # one step's usable answers as text: a single answer as is; several numbered like the old merge prompt
-    if len(answers) == 1: return answers[0][1].strip()
-    return "\n\n".join(f"--- reviewer {n + 1} ---\n{a.strip()}" for n, (_, a) in enumerate(answers))
-TOK_RX = re.compile(r"\{(PREV|PREV_ALL|STEP:[A-Za-z0-9_-]+|ANS:[A-Za-z0-9_-]+:\d+(?::\d+)?)\}")
-def fill_template(tpl, done):   # done = [(step name, [(index 0-based, answer), ...]), ...] in step order; one pass, only these tokens (prompts contain braces)
-    D_ = dict(done)
-    def sub(m):
-        t = m.group(1)
-        if t == "PREV": return block(done[-1][1]) if done else ""
-        if t == "PREV_ALL": return "\n\n".join(f"=== {n} ===\n{block(a)}" for n, a in done)
-        if t.startswith("STEP:"): return block(D_[t[5:]]) if D_.get(t[5:]) else ""
-        _, n, i, *mx = t.split(":"); a = dict(D_.get(n, [])).get(int(i) - 1, "").strip()
-        return a[:int(mx[0])] if mx else a
-    return TOK_RX.sub(sub, tpl)
-TE_RX = re.compile("[ఀ-౿]")
-def lines12(text, marker=None):   # = meta_lab.lines12: the script lines of a reply (after the marker, numbering/markdown stripped, Telugu lines only)
-    if marker and re.search(marker, text): text = re.split(marker, text)[-1]
-    out = []
-    for l in text.splitlines():
-        l = re.sub("^\\s*(\\*\\*|#+|[-*•]|\\(?(?:L|Line|లైన్)?\\s*\\d{1,2}[.):|-]+)\\s*", "", l.strip()).replace("**", "").strip()
-        l = re.sub(r"^(?:L|Line)\s*\d{1,2}\s*[:|.-]\s*", "", l)
-        if TE_RX.search(l) and "|" not in l: out.append(l)
-    return out
-def extract(s, a):
-    if s.get("extract") == "lines12": return "\n".join(lines12(a, s.get("marker")))
-    return a
-def step_cfg(s):
-    fan = "fanout" in s; n = len(s["fanout"]) if fan else 1
-    return {"fan": fan, "n": n, "retries": int(s.get("retries", 1 if fan else 2)), "min_ok": int(s.get("min_ok", min(3, n) if fan else 1)),
-            "min_chars": int(s.get("min_chars", 50))}
-def pipe_child(P, i, tr):
-    """the i-th prompt (0-based) of the parent's current step, try tr (1-based) -> an ordinary item queued for sending."""
-    par = P["it"]; s = P["steps"][P["si"]]; sn = re.sub(r"[^A-Za-z0-9_-]", "_", s["name"])[:20]
-    ch = {"name": f"{par['name']}__{sn}_{i + 1}_t{tr}", "prompt": P["prompts"][i], "out": f"{par['out']}steps/{sn}/{i + 1}/t{tr}/",
-          "max_min": s.get("max_min", par.get("max_min", 25)), "stable_s": par.get("stable_s", 60), "claimed_t": time.time(),
-          "pipe": par["name"], "pi": i, "tr": tr,
-          "method": (par.get("method") or "paste") if tr == 1 else RETRY_METHODS[min(tr - 1, len(RETRY_METHODS) - 1)]}
-    if par.get("mode"): ch["mode"] = par["mode"]
-    R[ch["name"]] = {"name": ch["name"], "account": ACCOUNT, "state": "started", "worker": CFG.get("name"), "pipe": par["name"]}
-    ITEMS[ch["name"]] = ch; SENDQ.append(ch); P["kids"].setdefault(i, []).append(ch["name"])
-def pipe_start_step(P):
-    s = P["steps"][P["si"]]; c = step_cfg(s)
-    P["prompts"] = list(s["fanout"]) if c["fan"] else [fill_template(s["template"], P["done"])]
-    P["kids"] = {}; P["step_t"] = time.time()
-    for i in range(c["n"]): pipe_child(P, i, 1)
-    R[P["it"]["name"]]["state"] = f"started (pipeline {P['si'] + 1}/{len(P['steps'])} {s['name']})"; save_item(P["it"])
-    log(P["it"]["name"], "PIPE STEP", P["si"] + 1, "/", len(P["steps"]), s["name"], c["n"], "prompt(s)")
-def pipe_summary(P): put(P["it"]["out"] + "pipe.json", json.dumps({"steps": P["sum"], "state": R[P["it"]["name"]]["state"]}, ensure_ascii=False), "application/json")
-def pipe_end(P, st):
-    P["finished"] = True; R[P["it"]["name"]]["state"] = st; R[P["it"]["name"]]["pipeline"] = P["sum"]
-    pipe_summary(P); save_item(P["it"]); CNT["done" if st.startswith("DONE") else "failed"] += 1; log(P["it"]["name"], "STATE", st)
-def pipe_claim(it):
-    P = {"it": it, "steps": it["pipeline"], "si": 0, "done": [], "sum": [], "kids": {}, "t0": time.time()}
-    R[it["name"]]["pipeline_steps"] = [s["name"] for s in P["steps"]]
-    PIPES[it["name"]] = P; pipe_start_step(P)
-def pipe_tick():
-    """advance every pipeline: retry failed prompts, move to the next step, finish. Runs every loop pass, laptop not involved."""
-    for P in list(PIPES.values()):
-        if P.get("finished"): continue
-        try: pipe_tick1(P)
-        except Exception as e:
-            log(P["it"]["name"], "pipe error", type(e).__name__, str(e)[:100])
-            try: pipe_end(P, "PIPELINE FAILED (worker error " + type(e).__name__ + ")")
-            except Exception: P["finished"] = True
-def pipe_tick1(P):
-    if True:
-        par = P["it"]; s = P["steps"][P["si"]]; c = step_cfg(s)
-        if time.time() - P["t0"] > 60 * par.get("pipe_max_min", 150):
-            for ks in P["kids"].values():
-                for k in ks: ITEMS[k]["finished"] = True   # stop collecting the rest
-            pipe_end(P, f"PIPELINE FAILED (over {par.get('pipe_max_min', 150)} min at step {s['name']})"); return
-        good, pending = {}, False
-        for i in range(c["n"]):
-            ch = ITEMS[P["kids"][i][-1]]
-            if not ch.get("finished"): pending = True; continue
-            a = extract(s, clean_ans(ch.get("answer", "")))
-            if R[ch["name"]]["state"].startswith("DONE") and len(a) > c["min_chars"]: good[i] = (a, R[ch["name"]])
-            elif ch["tr"] <= c["retries"] and not STOP["v"]:
-                log(par["name"], "PIPE RETRY", s["name"], i + 1, "after", R[ch["name"]]["state"][:40]); pipe_child(P, i, ch["tr"] + 1); pending = True
-        if pending: return
-        ans = [(i, good[i][0]) for i in sorted(good)]
-        P["sum"].append({"name": s["name"], "n": c["n"], "ok": [i + 1 for i in sorted(good)], "min": round((time.time() - P["step_t"]) / 60, 1),
-                         "tries": {i + 1: len(P["kids"][i]) for i in range(c["n"])}})
-        for i, a in ans: put(par["out"] + f"{s['name']}/{i + 1}.md", a + "\n")
-        if s.get("extract"):   # the full reply too (e.g. the judge's scores), next to the extracted lines
-            for i in good: put(par["out"] + f"{s['name']}/{i + 1}.raw.md", clean_ans(ITEMS[P["kids"][i][-1]].get("answer", "")) + "\n")
-        if len(ans) < c["min_ok"]:
-            pipe_end(P, f"PIPELINE FAILED (step {s['name']}: {len(ans)} of {c['n']} usable, need {c['min_ok']})"); return
-        P["done"].append((s["name"], ans)); pipe_summary(P)
-        if P["si"] + 1 < len(P["steps"]): P["si"] += 1; pipe_start_step(P); return
-        final = block(ans); last = good[ans[-1][0]][1]; kid = ITEMS[P["kids"][ans[-1][0]][-1]]
-        put(par["out"] + "answer.md", final + "\n")
-        for f in ("links.json", "sources.json"):
-            b = get(kid["out"] + f)
-            if b: put(par["out"] + f, b, "application/json")
-        r = R[par["name"]]
-        for k in ("mode", "subagents", "sources", "anchor_links", "thinking_shown", "stable"):
-            if k in last: r[k] = last[k]
-        r.update({"chars": len(final), "answer_after_min": round((time.time() - P["t0"]) / 60, 1), "sent_after_min": 0})
-        pipe_end(P, "DONE" if all(R[ITEMS[P["kids"][i][-1]]["name"]].get("stable", True) for i in good) else "DONE (hit max time, may be cut)")
 
 with sync_playwright() as p:
     br = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
@@ -360,7 +240,6 @@ with sync_playwright() as p:
 
     def finish(it, pg, stable, ans):
         r = R[it["name"]]; r["stable"] = stable
-        if it.get("pipe"): it["answer"] = ans   # pipeline step answers stay in memory for the next step
         try: full = pg.evaluate(JS_PAGE)
         except Exception: full = ""
         try: links = pg.evaluate("(snip)=>{window.__links=[1]; (" + JS_ANSWER + ")(snip); return window.__links;}", snip(it))
@@ -448,11 +327,6 @@ with sync_playwright() as p:
             if not b: continue
             it = json.loads(b); it["claimed_t"] = time.time()
             R[it["name"]] = {"name": it["name"], "account": ACCOUNT, "state": "started", "worker": CFG.get("name")}
-            if it.get("pipeline"):   # director-style pipeline: never sent itself, its steps become child items
-                try: pipe_claim(it); CNT["claimed"] += 1
-                except Exception as e:
-                    log(it["name"], "pipeline error", type(e).__name__); R[it["name"]]["state"] = "PIPELINE FAILED (bad item " + type(e).__name__ + ")"; save_item(it)
-                continue
             if it.get("chat"): it["sent_t"] = time.time() - 120; R[it["name"]]["state"] = "sent"   # collect-only item
             ITEMS[it["name"]] = it; new.append(it); CNT["claimed"] += 1
         return new
@@ -469,10 +343,6 @@ with sync_playwright() as p:
                 send_group(fresh[i:i + TABS]); heartbeat({"phase": "sending"})
             for it in fresh:
                 if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
-        for _g in range(2):   # pipeline steps (2 tab groups per pass, then collect): sent whether or not this worker still claims new items
-            if not SENDQ or STOP["v"]: break
-            grp = SENDQ[:TABS]; del SENDQ[:TABS]; last_act = time.time()
-            send_group(grp); heartbeat({"phase": "sending pipeline steps"})
         if STOP["v"]: break
         now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
         due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > 90 and it.get("next_check", 0) <= now_],
@@ -482,10 +352,8 @@ with sync_playwright() as p:
             for i in range(0, min(len(due), 2 * TABS), TABS):
                 collect_group(due[i:i + TABS])
                 if STOP["v"]: break
-        try: pipe_tick()
-        except Exception as e: log("pipe_tick error", type(e).__name__, str(e)[:120])
         heartbeat()
-        open_ = [it for it in ITEMS.values() if not it.get("finished")] + [P for P in PIPES.values() if not P.get("finished")]
+        open_ = [it for it in ITEMS.values() if not it.get("finished")]
         if open_: last_act = time.time()
         if not claiming() and not open_: break
         if not open_ and time.time() - last_act > IDLE: log("idle", CFG.get("idle_min", 20), "min: exit"); break
@@ -494,9 +362,6 @@ with sync_playwright() as p:
     for it in ITEMS.values():
         if not it.get("finished"):
             R[it["name"]]["state"] = "SENT, NOT COLLECTED" if it.get("chat") else "NOT STARTED (worker exit)"; save_item(it)
-    for P in PIPES.values():   # an unfinished pipeline goes back to the lane as not started (requeued, no attempt used)
-        if not P.get("finished"):
-            R[P["it"]["name"]]["state"] = "NOT STARTED (worker exit, pipeline at step " + str(P["si"] + 1) + ")"; R[P["it"]["name"]]["pipeline"] = P["sum"]; save_item(P["it"])
     heartbeat({"exited": True})
     log("worker end", CNT, "minutes", round((time.time() - T0) / 60, 1), "stop", STOP["v"][:60])
     br.close()
