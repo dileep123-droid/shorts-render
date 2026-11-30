@@ -11,7 +11,9 @@
 # PIPELINE items (owner 30 Nov 'director-style'): {"name", "out", "pipeline": [step, ...], "pipe_max_min"?, "mode"?, "method"?}
 #   step = {"name", "fanout": [prompt, ...]}  (all sent at once in parallel tabs)
 #       or {"name", "template": "...{PREV}...{PREV_ALL}...{STEP:<name>}..."}  (one prompt built here from earlier answers)
-#   optional per step: max_min, retries (fanout 1 / template 2), min_ok (fanout min(3, n) / template 1), min_chars (50)
+#   optional per step: max_min, retries (fanout 1 / template 2), min_ok (fanout min(3, n) / template 1), min_chars (50),
+#       extract: "lines12" (keep only the Telugu script lines, numbering stripped; "marker": regex -> only the text after its last match)
+#   template tokens: {PREV} {PREV_ALL} {STEP:<name>} {ANS:<name>:<i>} {ANS:<name>:<i>:<max chars>} (i = 1-based prompt index)
 #   The steps run in order INSIDE this worker (no laptop round trip): each prompt is an ordinary child item (same send / nudge /
 #   stable logic), failed children are retried here with the next send method, usable answers go to <out><step>/<i>.md and
 #   <out>pipe.json; <out>result.json says DONE (final answer in <out>answer.md) only when the whole pipeline is done.
@@ -156,12 +158,29 @@ def clean_ans(t):   # same clean-up the laptop applies before an answer is used 
 def block(answers):   # one step's usable answers as text: a single answer as is; several numbered like the old merge prompt
     if len(answers) == 1: return answers[0][1].strip()
     return "\n\n".join(f"--- reviewer {n + 1} ---\n{a.strip()}" for n, (_, a) in enumerate(answers))
-def fill_template(tpl, done):   # done = [(step name, [(index, answer), ...]), ...] in step order; plain replace (prompts contain braces)
-    out = tpl
-    if "{PREV}" in out: out = out.replace("{PREV}", block(done[-1][1]) if done else "")
-    if "{PREV_ALL}" in out: out = out.replace("{PREV_ALL}", "\n\n".join(f"=== {n} ===\n{block(a)}" for n, a in done))
-    for n, a in done: out = out.replace("{STEP:" + n + "}", block(a))
+TOK_RX = re.compile(r"\{(PREV|PREV_ALL|STEP:[A-Za-z0-9_-]+|ANS:[A-Za-z0-9_-]+:\d+(?::\d+)?)\}")
+def fill_template(tpl, done):   # done = [(step name, [(index 0-based, answer), ...]), ...] in step order; one pass, only these tokens (prompts contain braces)
+    D_ = dict(done)
+    def sub(m):
+        t = m.group(1)
+        if t == "PREV": return block(done[-1][1]) if done else ""
+        if t == "PREV_ALL": return "\n\n".join(f"=== {n} ===\n{block(a)}" for n, a in done)
+        if t.startswith("STEP:"): return block(D_[t[5:]]) if D_.get(t[5:]) else ""
+        _, n, i, *mx = t.split(":"); a = dict(D_.get(n, [])).get(int(i) - 1, "").strip()
+        return a[:int(mx[0])] if mx else a
+    return TOK_RX.sub(sub, tpl)
+TE_RX = re.compile("[ఀ-౿]")
+def lines12(text, marker=None):   # = meta_lab.lines12: the script lines of a reply (after the marker, numbering/markdown stripped, Telugu lines only)
+    if marker and re.search(marker, text): text = re.split(marker, text)[-1]
+    out = []
+    for l in text.splitlines():
+        l = re.sub("^\\s*(\\*\\*|#+|[-*•]|\\(?(?:L|Line|లైన్)?\\s*\\d{1,2}[.):|-]+)\\s*", "", l.strip()).replace("**", "").strip()
+        l = re.sub(r"^(?:L|Line)\s*\d{1,2}\s*[:|.-]\s*", "", l)
+        if TE_RX.search(l) and "|" not in l: out.append(l)
     return out
+def extract(s, a):
+    if s.get("extract") == "lines12": return "\n".join(lines12(a, s.get("marker")))
+    return a
 def step_cfg(s):
     fan = "fanout" in s; n = len(s["fanout"]) if fan else 1
     return {"fan": fan, "n": n, "retries": int(s.get("retries", 1 if fan else 2)), "min_ok": int(s.get("min_ok", min(3, n) if fan else 1)),
@@ -211,7 +230,7 @@ def pipe_tick1(P):
         for i in range(c["n"]):
             ch = ITEMS[P["kids"][i][-1]]
             if not ch.get("finished"): pending = True; continue
-            a = clean_ans(ch.get("answer", ""))
+            a = extract(s, clean_ans(ch.get("answer", "")))
             if R[ch["name"]]["state"].startswith("DONE") and len(a) > c["min_chars"]: good[i] = (a, R[ch["name"]])
             elif ch["tr"] <= c["retries"] and not STOP["v"]:
                 log(par["name"], "PIPE RETRY", s["name"], i + 1, "after", R[ch["name"]]["state"][:40]); pipe_child(P, i, ch["tr"] + 1); pending = True
@@ -220,6 +239,8 @@ def pipe_tick1(P):
         P["sum"].append({"name": s["name"], "n": c["n"], "ok": [i + 1 for i in sorted(good)], "min": round((time.time() - P["step_t"]) / 60, 1),
                          "tries": {i + 1: len(P["kids"][i]) for i in range(c["n"])}})
         for i, a in ans: put(par["out"] + f"{s['name']}/{i + 1}.md", a + "\n")
+        if s.get("extract"):   # the full reply too (e.g. the judge's scores), next to the extracted lines
+            for i in good: put(par["out"] + f"{s['name']}/{i + 1}.raw.md", clean_ans(ITEMS[P["kids"][i][-1]].get("answer", "")) + "\n")
         if len(ans) < c["min_ok"]:
             pipe_end(P, f"PIPELINE FAILED (step {s['name']}: {len(ans)} of {c['n']} usable, need {c['min_ok']})"); return
         P["done"].append((s["name"], ans)); pipe_summary(P)
