@@ -2,7 +2,7 @@ name: cinekit-assemble
 
 run-name: assemble ${{ inputs.episode }}
 
-# LONG-VIDEO EPISODE ASSEMBLER (cinekit/assemble/assemble_episode.py). STAGED 24 Nov, not pushed: the owner pushes.
+# LONG-VIDEO EPISODE ASSEMBLER (cinekit/assemble/assemble_episode.py). 29 Nov: runs on a lane repo (pushed with assemble/gh_assemble.py).
 # Input  = R2 s2work/cinekit/assemble/<episode>/plan.json (made + staged on the laptop: assemble_episode.py plan, r2io_assemble.py stage)
 # Output = R2 s2work/cinekit/assemble/<episode>/<episode>_master.mp4 (+ _720.mp4)
 # Jobs: setup (reads the chunk list) -> chunk xN in parallel (video only) + mix (whole-timeline audio) -> concat (copy-join + mux).
@@ -63,7 +63,9 @@ jobs:
         with: { python-version: '3.11' }
       - name: tools
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg fonts-noto-core fonts-noto-extra > /dev/null
+          # static ffmpeg master (apt ffmpeg 6.1 crashed on 29 Nov: 'corrupted double-linked list' in a 1080p shot render)
+          curl -sL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar xJ -C /tmp && sudo cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ff* /usr/local/bin/ && ffmpeg -hide_banner -version | head -1
+          sudo apt-get update -q && sudo apt-get install -y -q fonts-noto-core fonts-noto-extra > /dev/null
           pip install -q boto3 numpy
           ffmpeg -hide_banner -filters 2>/dev/null | grep -E ' (xfade|ass|blend|alimiter|colortemperature|colorhold|rgbashift|swaprect|drawgrid|geq) ' | awk '{print $2}' | tr '\n' ' '
       - name: render chunk ${{ matrix.k }}
@@ -75,6 +77,8 @@ jobs:
           echo "CHUNK_SECONDS $(( $(date +%s) - T0 ))"
           K=$(printf '%03d' ${{ matrix.k }})
           python r2io_assemble.py put "chunks/c$K.mp4" "s2work/cinekit/assemble/$EP/chunks/c$K.mp4"
+          python r2io_assemble.py put "chunks/c$K.json" "s2work/cinekit/assemble/$EP/chunks/c$K.json"
+          python r2io_assemble.py put "chunks/c${K}_sheet.jpg" "s2work/cinekit/assemble/$EP/chunks/c${K}_sheet.jpg"
 
   mix:
     needs: setup
@@ -87,12 +91,12 @@ jobs:
         with: { python-version: '3.11' }
       - name: mix
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg > /dev/null
+          curl -sL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar xJ -C /tmp && sudo cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ff* /usr/local/bin/ && ffmpeg -hide_banner -version | head -1
           pip install -q boto3 numpy
           python r2io_assemble.py get "s2work/cinekit/assemble/$EP/plan.json" plan.json
           python - <<'PY'
           import json, subprocess
-          P = json.load(open("plan.json")); keys = [P["audio"]["voice"]] + [b["src"] for b in P["audio"]["music"]]
+          P = json.load(open("plan.json")); keys = [P["audio"]["voice"]] + [b["src"] for b in P["audio"]["music"]] + sorted({x["src"] for x in P["audio"].get("amb", [])})
           json.dump({"assets": keys}, open("audio_assets.json", "w"))
           PY
           python r2io_assemble.py fetch audio_assets.json
@@ -111,7 +115,7 @@ jobs:
         with: { python-version: '3.11' }
       - name: concat + mux
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg > /dev/null
+          curl -sL https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar xJ -C /tmp && sudo cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ff* /usr/local/bin/ && ffmpeg -hide_banner -version | head -1
           pip install -q boto3 numpy
           python r2io_assemble.py get "s2work/cinekit/assemble/$EP/plan.json" plan.json
           python r2io_assemble.py get "s2work/cinekit/assemble/$EP/mix.wav" mix.wav
@@ -122,8 +126,11 @@ jobs:
           for c in P["chunks"]:
               k = f"c{c['k']:03d}.mp4"
               subprocess.run(["python", "r2io_assemble.py", "get", f"s2work/cinekit/assemble/{ep}/chunks/{k}", f"chunks/{k}"], check=True)
+              j = k.replace(".mp4", ".json")   # per-chunk missing/short report -> merged into <ep>_report.json
+              subprocess.run(["python", "r2io_assemble.py", "get", f"s2work/cinekit/assemble/{ep}/chunks/{j}", f"chunks/{j}"])
           PY
           python assemble_episode.py concat plan.json
           E=$(python -c "import json;print(json.load(open('plan.json'))['episode'])")
           python r2io_assemble.py put "${E}_master.mp4" "s2work/cinekit/assemble/$EP/${EP}_master.mp4"
           python r2io_assemble.py put "${E}_master_720.mp4" "s2work/cinekit/assemble/$EP/${EP}_master_720.mp4"
+          python r2io_assemble.py put "${E}_report.json" "s2work/cinekit/assemble/$EP/${EP}_report.json"
