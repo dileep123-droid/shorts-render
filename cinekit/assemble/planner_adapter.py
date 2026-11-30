@@ -24,6 +24,7 @@ def sfx_of(txt):
     return out[:2], sil, amb
 
 def parse_script(md):
+    """sections + paragraphs from the script; the LAST section's paragraphs are the 'ending' beat (any episode)"""
     txt = open(md, encoding="utf-8").read().split("# PART 2")[0]; secs, paras = [], []
     for sm in re.finditer(r"^## (S\d+)\. (.+?)$(.*?)(?=^## S\d+\.|\Z)", txt, re.M | re.S):
         sid, title, body = sm.group(1), sm.group(2).strip(), sm.group(3)
@@ -34,10 +35,13 @@ def parse_script(md):
             spoken = " ".join(l[1:].strip() for l in pb.splitlines() if l.startswith(">"))
             snd = " ".join(l[6:].strip() for l in pb.splitlines() if l.startswith("SOUND:")).lower()
             pause = 2.0 if "[PAUSE" in spoken else 0.0
-            beat = ("teaser" if kind == "teaser" else "ending" if sid == secs[-1]["id"] and sid == "S12" else
+            beat = ("teaser" if kind == "teaser" else
                     "reveal" if (pause or "silence" in snd or "braam" in snd) else
                     "action" if re.search(r"commando|gunfire|stab|grenade|attack|storm|scuffle|struggle", snd + " " + pb.lower()) else "body")
             paras.append({"id": pid, "section": sid, "beat": beat, "text": re.sub(r"\[PAUSE[^\]]*\]", "", spoken).strip(), "pause_before": pause})
+    if secs:   # last section = ending (IC-814: S12, Galwan: S11 ...)
+        for p in paras:
+            if p["section"] == secs[-1]["id"] and p["beat"] != "teaser": p["beat"] = "ending"
     return secs, paras
 
 def card_text(card):
@@ -48,8 +52,10 @@ def card_text(card):
     if "to" in s: return f"{s.get('prefix', '')}{s['to']}{s.get('suffix', '')}"
     return ""
 
-def convert(planner_json, cards_json=None):
+def convert(planner_json, cards_json=None, slug=None, lang="te"):
     J = json.load(open(planner_json, encoding="utf-8")); base = os.path.dirname(os.path.abspath(planner_json))
+    slug = slug or J.get("slug") or os.path.basename(base)              # longform/<slug>/shots.json
+    CLIPS = f"s2work/shorts1/clips/{slug}/"; CARDS = f"s2work/cinekit/cards/{slug}/"   # cards namespaced per episode (ids repeat across episodes)
     secs, paras = parse_script(os.path.join(base, J.get("script", "")))
     cards = {}
     cj = cards_json or os.path.join(base, "cards.json")
@@ -85,8 +91,8 @@ def convert(planner_json, cards_json=None):
         elif t == "text_card":
             plate = (s.get("plate") or "").lower()
             d.update(type="plate", plate=("black" if "black" in plate else "red" if "red" in plate else "dark"), tag=None,
-                     overlays=[{"src": f"{CARDS}{s['card']}.mov", "at": 0, "dur": float(s.get("dur") or 3), "fallback_text": card_text(cards.get(s.get("card")))}] if s.get("card") else [])
-        d["overlays"] = d.get("overlays", []) + [{"src": f"{CARDS}{c}.mov", "at": 0, "dur": float(s.get("dur") or 3), "fallback_text": card_text(cards.get(c))}
+                     overlays=[{"src": f"{CARDS}{s['card']}.mov", "at": 0, "fallback_text": card_text(cards.get(s.get("card")))}] if s.get("card") else [])
+        d["overlays"] = d.get("overlays", []) + [{"src": f"{CARDS}{c}.mov", "at": 0, "fallback_text": card_text(cards.get(c))}
                                                  for c in (s.get("overlays") or [])]
         if s.get("_silence") or sil: d["silence"] = s.get("_silence") or sil
         out.append(d)
@@ -94,7 +100,7 @@ def convert(planner_json, cards_json=None):
         if x["id"] in sec_card: x.update(card=sec_card[x["id"]]["card"], card_mov=None, card_id=sec_card[x["id"]]["card_id"])
     for p in paras:
         if p["id"] in face_paras: p["face"] = True
-    return {"episode": "ic814_te", "lang": "te", "title": title, "sections": secs, "paragraphs": paras, "shots": out, "music": {},
+    return {"episode": f"{slug}_{lang}", "slug": slug, "lang": lang, "cards_prefix": CARDS, "title": title, "sections": secs, "paragraphs": paras, "shots": out, "music": {},
             "face_from_shots": True, "ambience_wanted": sorted(ambience), "source": planner_json}
 
 if __name__ == "__main__":
