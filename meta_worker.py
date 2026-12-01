@@ -26,7 +26,10 @@ def get(k):
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 STATE = "/tmp/meta_state.json"; open(STATE, "wb").write(get(CFG["session"]))
 from playwright.sync_api import sync_playwright
-LIMIT_WORDS = ["limit", "try again later", "log in", "suspicious", "confirm your identity", "checkpoint", "too many", "slow down"]
+LIMIT_WORDS = ["reached your limit", "reached the limit", "message limit", "usage limit", "rate limit", "limit reached", "daily limit",
+               "try again later", "log in", "suspicious", "confirm your identity", "checkpoint", "too many", "slow down"]
+# 1 Dec 2026: "browsing is temporarily limited" = Meta web-search cooldown on this account, NOT a login/usage stop (it used to stop the whole worker)
+BROWSE_LIMIT = re.compile(r"browsing (is|has been) (temporarily )?limited|web browsing is limited|browsing hit a temporary limit|could not open the (file )?link because browsing", re.I)
 JS_PAGE = "()=>(document.querySelector('main')||document.body).innerText"
 JS_ANSWER = """(snip)=>{
  const norm=s=>s.replace(/\\s+/g,' ');
@@ -77,18 +80,37 @@ def ensure_mode(pg, it):
                 try: put(DIR + "debug/" + it["name"] + "_menu.png", pg.screenshot(full_page=False), "image/png")
                 except Exception: pass
             got = ""
+            # 1 Dec 2026: the old filter matched the WHOLE popup ("Instant / Answers right away / Thinking / ...") -> the click hit nothing and
+            # 784 jobs on 1 Dec stayed in slow Thinking mode. Click the exact option text (smallest visible element), never the box.
             try:
-                loc = pg.locator("[role=menuitem],[role=option],[role=menuitemradio],[role=radio],button,li,div[role]").filter(has_text=re.compile("^\\s*" + want, re.I))
-                for i in range(min(loc.count(), 10)):
-                    e = loc.nth(i)
+                opt = pg.get_by_text(re.compile(r"^\s*" + want + r"\s*$", re.I))
+                for i in range(min(opt.count(), 8)):
+                    e = opt.nth(i)
                     if e.is_visible():
                         got = (e.inner_text() or "")[:40]; e.click(timeout=3000); break
             except Exception: got = ""
-            if not got: got = pg.evaluate(JS_CLICK_TEXT, "^" + want + "\\b")
+            if not got:
+                try:
+                    loc = pg.locator("[role=menuitem],[role=option],[role=menuitemradio],[role=radio],button,li,div[role]").filter(has_text=re.compile(r"^\s*" + want, re.I))
+                    best = None
+                    for i in range(min(loc.count(), 12)):
+                        e = loc.nth(i)
+                        if e.is_visible():
+                            tx = e.inner_text() or ""
+                            if not re.search("thinking|reasons", tx, re.I) and (best is None or len(tx) < best[0]): best = (len(tx), e, tx)
+                    if best: got = best[2][:40]; best[1].click(timeout=3000)
+                except Exception: got = ""
+            if not got: got = pg.evaluate(JS_CLICK_TEXT, r"^" + want + r"\s*$")
             time.sleep(1.5); r["mode_clicked"] = got
             try: pg.keyboard.press("Escape")
             except Exception: pass
-            after = pg.evaluate(JS_MODES); r["mode_after"] = after
+            after = pg.evaluate(JS_MODES)
+            if after and not any(re.match(want, x, re.I) for x in after):   # 1 Dec: keyboard fallback (open picker, Home = first option = Instant, Enter)
+                try:
+                    pg.locator("button,[role=button],[role=combobox]").filter(has_text=re.compile(r"^\s*" + re.escape(after[0]) + r"\s*$", re.I)).first.click(timeout=4000)
+                    time.sleep(1); pg.keyboard.press("Home"); pg.keyboard.press("Enter"); time.sleep(1.5); after = pg.evaluate(JS_MODES); r["mode_kbd"] = True
+                except Exception: pass
+            r["mode_after"] = after
             r["mode"] = want if any(re.match(want, x, re.I) for x in after) else ("clicked " + got[:30] if got else "not switched")
         else: r["mode"] = "no mode button"
         if dbg:
@@ -122,7 +144,7 @@ def evidence(pg, it):
 def set_state(it, st, pg=None):
     R[it["name"]]["state"] = st; log(it["name"], "STATE", st)
     if pg is not None and not st.startswith("DONE"): evidence(pg, it)
-    if re.search(r"LOGGED OUT|CHECKPOINT|NO PROMPT BOX|limit", st, re.I): STOP["v"] = st
+    if re.search(r"LOGGED OUT|CHECKPOINT|NO PROMPT BOX|limit/login", st, re.I): STOP["v"] = st   # 1 Dec: was any "limit" (also matched "browsing limited")
     if not st.startswith(("sent", "started")): it["finished"] = True; CNT["done" if st.startswith("DONE") else "failed"] += 1
     save_item(it)
 def close(pg):
@@ -257,8 +279,10 @@ with sync_playwright() as p:
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
                 if len(chunk) > 40: page = page.replace(chunk.strip(), " ")
-            lim = any(k in page[-1500:] for k in LIMIT_WORDS)
-            set_state(it, "SHORT/NO ANSWER" + (" (limit/login words)" if lim else " (no answer yet; prompt shown, nothing written)"), pg)
+            if BROWSE_LIMIT.search(page[-2000:]): set_state(it, "SHORT/NO ANSWER (browsing cooldown on this account)", pg)
+            else:
+                lim = any(k in page[-1500:] for k in LIMIT_WORDS)
+                set_state(it, "SHORT/NO ANSWER" + (" (limit/login words)" if lim else " (no answer yet; prompt shown, nothing written)"), pg)
         else: set_state(it, "DONE" if stable else "DONE (hit max time, may be cut)")
 
     def collect_group(group):
