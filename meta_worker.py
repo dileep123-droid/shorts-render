@@ -338,7 +338,7 @@ with sync_playwright() as p:
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + 45
+            if not it.get("finished"): it["next_check"] = time.time() + 30   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
@@ -356,27 +356,31 @@ with sync_playwright() as p:
             ITEMS[it["name"]] = it; new.append(it); CNT["claimed"] += 1
         return new
 
+    def claim_send():
+        if not claiming(): return False
+        got = claim()
+        fresh = [it for it in got if not it.get("chat")]
+        for i in range(0, len(fresh), TABS):
+            if STOP["v"]: break
+            send_group(fresh[i:i + TABS]); heartbeat({"phase": "sending"})
+        for it in fresh:
+            if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
+        return bool(got)
+
     log("worker", CFG.get("name"), "account", ACCOUNT, "tabs", TABS); heartbeat({"phase": "start"})
     last_collect = 0; last_act = time.time(); IDLE = 60 * CFG.get("idle_min", 20)
     while True:
-        if claiming():
-            got = claim()
-            if got: last_act = time.time()
-            fresh = [it for it in got if not it.get("chat")]
-            for i in range(0, len(fresh), TABS):
-                if STOP["v"]: break
-                send_group(fresh[i:i + TABS]); heartbeat({"phase": "sending"})
-            for it in fresh:
-                if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
+        if claim_send(): last_act = time.time()
         if STOP["v"]: break
         now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
-        due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > 90 and it.get("next_check", 0) <= now_],
+        due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > 60 and it.get("next_check", 0) <= now_],
                      key=lambda x: x["sent_t"])
         if due and time.time() - last_collect > 10:
             last_collect = time.time()
-            for i in range(0, min(len(due), 2 * TABS), TABS):
+            for i in range(0, min(len(due), 3 * TABS), TABS):
                 collect_group(due[i:i + TABS])
                 if STOP["v"]: break
+                if claim_send(): last_act = time.time()   # owner 1 Dec 19:40: new jobs are sent between collect groups, never wait for a whole pass
         heartbeat()
         open_ = [it for it in ITEMS.values() if not it.get("finished")]
         if open_: last_act = time.time()
