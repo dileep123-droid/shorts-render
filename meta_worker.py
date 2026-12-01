@@ -130,7 +130,7 @@ def split_parts(text, size=4000):   # paragraph-boundary chunks of about `size` 
         if out[-1] and len(out[-1]) + len(p_) > size: out.append("")
         out[-1] += ("\n\n" if out[-1] else "") + p_
     return [x for x in out if x.strip()]
-INLINE_MAX = 60000   # characters pasted straight into the message (bigger jobs still attach a file)
+INLINE_MAX = 60000   # characters pasted in one message; bigger texts are pasted in parts (1 Dec: never attach)
 STOP = {"v": ""}; R = {}; ITEMS = {}; CNT = {"claimed": 0, "sent": 0, "done": 0, "failed": 0}
 def snip(it): return re.sub(r"\s+", " ", it["prompt"])[:60]
 def save_item(it):
@@ -194,8 +194,9 @@ with sync_playwright() as p:
             for a_ in it["attach"]:
                 b_ = get(a_["key"])
                 if b_: texts.append(b_.decode("utf-8", "replace"))
-            if texts and sum(len(x) for x in texts) <= INLINE_MAX:
+            if texts:   # 1 Dec 2026 OWNER: paste only, never attach - texts over INLINE_MAX are pasted in parts
                 it["prompt"] = "\n\n".join(texts); it["attach"] = []; it["inline_done"] = True; R[it["name"]]["inline"] = len(it["prompt"])
+                if len(it["prompt"]) > INLINE_MAX: it["method"] = "parts"
         if it.get("method") == "parts" and not it.get("parts"):
             it["parts"] = split_parts(it["prompt"])
         if it.get("attach"):   # owner 27 Nov 20:10 test: bulk material as attached files, short typed instruction
