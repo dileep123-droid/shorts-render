@@ -1,0 +1,34 @@
+name: meta-direct-test
+
+run-name: meta-direct-test ${{ inputs.step }} ${{ inputs.job }}
+
+# Owner 1 Dec 2026: TEST of the no-browser Meta AI client (meta_direct/client.py) on ONE account. workflow_dispatch only.
+# step=recon : one normal browser visit records how the web app talks to the server (private R2 only).
+# step=test  : the no-browser client sends the test prompts / media requests.
+# This public log prints only states, seconds and counts; cookies / token are masked, prompts / answers / media live in private R2.
+
+on:
+  workflow_dispatch:
+    inputs:
+      job: { description: 'R2 key of the test config json', required: true }
+      step: { description: 'recon or test', required: true, default: 'test' }
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+      CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+      CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q boto3 requests websocket-client
+      - if: inputs.step == 'recon'
+        run: pip install -q playwright==1.48.0 && python -m playwright install --with-deps chromium > /dev/null
+      - if: inputs.step == 'recon'
+        run: python meta_direct/recon.py "${{ inputs.job }}"
+      - if: inputs.step == 'test'
+        run: python meta_direct/run_test.py "${{ inputs.job }}"
