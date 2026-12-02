@@ -19,6 +19,8 @@ CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
 T0 = time.time(); TABS = max(1, int(CFG.get("tabs") or 10)); DIR = CFG["dir"]; INBOX = DIR + "inbox/"
 SOFT, HARD = 60 * CFG.get("max_min", 285), 60 * CFG.get("hard_min", 305)
 ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
+# owner 2 Dec 2026 "speed it up": FAST = parallel tab loading, claim only 2 groups at a time, quicker re-checks. Test on Meta 8 first.
+FAST = bool(CFG.get("fast")) or ACCOUNT in ("session_8.json",)
 def put(k, body, ct="text/plain; charset=utf-8"): S3.put_object(Bucket=B, Key=k, Body=body if isinstance(body, bytes) else body.encode("utf-8"), ContentType=ct)
 def get(k):
     try: return S3.get_object(Bucket=B, Key=k)["Body"].read()
@@ -164,13 +166,14 @@ with sync_playwright() as p:
                          user_agent=CFG.get("ua") or None)
     ctx.route("**/*.{mp4,webm,m4s}", lambda r: r.abort())
 
-    def open_and_type(it):
-        pg = None
+    def open_and_type(it, pg=None):
         try:
-            pg = ctx.new_page(); pg.set_default_timeout(90000)
-            pg.goto(BASE + "/", wait_until="domcontentloaded", timeout=120000)
+            if pg is None:
+                pg = ctx.new_page(); pg.set_default_timeout(90000)
+                pg.goto(BASE + "/", wait_until="domcontentloaded", timeout=120000)
+            else: pg.wait_for_load_state("domcontentloaded", timeout=120000)   # FAST: page was opened in parallel
         except Exception as e: set_state(it, "LOAD FAILED " + type(e).__name__, pg); close(pg); return None
-        time.sleep(4)
+        time.sleep(1.5 if FAST else 4)
         if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); return None
         ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
         try: ed.wait_for(state="visible", timeout=60000)
@@ -233,12 +236,18 @@ with sync_playwright() as p:
         return pg
 
     def send_group(group):
-        pages = []
+        pages = []; pre = {}
+        if FAST:   # open every tab of the group at once (loads run in parallel), then type into each
+            for it in group:
+                try:
+                    pg_ = ctx.new_page(); pg_.set_default_timeout(90000); pg_.goto(BASE + "/", wait_until="commit", timeout=120000); pre[it["name"]] = pg_
+                except Exception as e: log(it["name"], "preload failed", type(e).__name__)
         for it in group:
-            if STOP["v"]: break
-            pg = open_and_type(it)
+            if STOP["v"]:
+                close(pre.pop(it["name"], None)); continue
+            pg = open_and_type(it, pre.pop(it["name"], None))
             if pg: pages.append((it, pg))
-            time.sleep(random.uniform(1, 2))
+            time.sleep(random.uniform(0.3, 0.8) if FAST else random.uniform(1, 2))
         t = time.time(); resend = 0
         while time.time() - t < 60:
             waiting = [(it, pg) for it, pg in pages if pg.url.rstrip("/") == BASE]
@@ -307,7 +316,7 @@ with sync_playwright() as p:
         for it, pg in tabs:
             try: first[it["name"]] = (pg.evaluate(JS_ANSWER, snip(it)), pg.evaluate(JS_BUSY))
             except Exception: first[it["name"]] = ("", True)
-        time.sleep(15)
+        time.sleep(10 if FAST else 15)
         for it, pg in tabs:
             try: ans = pg.evaluate(JS_ANSWER, snip(it)); busy = pg.evaluate(JS_BUSY)
             except Exception: ans, busy = "", True
@@ -338,14 +347,18 @@ with sync_playwright() as p:
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + 30   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
         new = []
         try: objs = S3.list_objects_v2(Bucket=B, Prefix=INBOX).get("Contents", [])
         except Exception: objs = []
-        for o in sorted(objs, key=lambda o: o["Key"]):
+        objs = sorted(objs, key=lambda o: o["Key"])
+        if FAST:   # claim only what can be sent now, so the rest is not left waiting (and timed) inside this worker
+            open_n = sum(1 for it in ITEMS.values() if not it.get("finished") and not it.get("chat"))
+            objs = objs[:max(0, 2 * TABS - open_n)]
+        for o in objs:
             b = get(o["Key"])
             try: S3.delete_object(Bucket=B, Key=o["Key"])
             except Exception: continue
