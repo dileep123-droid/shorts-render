@@ -20,7 +20,7 @@ T0 = time.time(); TABS = max(1, int(CFG.get("tabs") or 10)); DIR = CFG["dir"]; I
 SOFT, HARD = 60 * CFG.get("max_min", 285), 60 * CFG.get("hard_min", 305)
 ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
 # owner 2 Dec 2026 "speed it up": FAST = parallel tab loading, claim only 2 groups at a time, quicker re-checks. Test on Meta 8 first.
-FAST = bool(CFG.get("fast")) or ACCOUNT in ("session_8.json",)
+FAST = CFG.get("fast", True)   # 2 Dec 06:40: Meta 8 test = 52 done vs 24 on Meta 9 (same 10 tabs), 0 failures -> all accounts
 def put(k, body, ct="text/plain; charset=utf-8"): S3.put_object(Bucket=B, Key=k, Body=body if isinstance(body, bytes) else body.encode("utf-8"), ContentType=ct)
 def get(k):
     try: return S3.get_object(Bucket=B, Key=k)["Body"].read()
