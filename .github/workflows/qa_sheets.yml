@@ -1,0 +1,25 @@
+name: qa-sheets
+run-name: clip QA sheets ${{ inputs.folders }}
+# 2 Dec 2026: clip frame sheets made in the cloud (owner: nothing heavy on the laptop). Output = small JPGs in R2 s2work/qa_sheets/.
+on:
+  workflow_dispatch:
+    inputs:
+      folders: { description: 'comma-separated clip folders under s2work/shorts1/clips/', required: true }
+env:
+  CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+  CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+  CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+jobs:
+  sheets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q boto3 pillow
+      - run: |
+          mkdir -p ff && cd ff
+          curl -sSL --fail -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2025-05-31-14-01/ffmpeg-N-119779-g6c291232cf-linux64-gpl.tar.xz
+          tar -xf ff.tar.xz && cp */bin/ffmpeg */bin/ffprobe . && rm -rf ff.tar.xz */
+      - run: python qa_sheets.py "${{ inputs.folders }}"
