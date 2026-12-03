@@ -208,6 +208,13 @@ with sync_playwright() as p:
                         except Exception: pass
                     if len(got) == len(grp): break
                     time.sleep(1)
+                if JOB.get("debug"):   # 4 Dec: diagnose 0-video runs - what does the chat page show? (private R2 only)
+                    for iid, pg in grp:
+                        try:
+                            info = pg.evaluate("()=>({url:location.href, title:document.title, videos:[...document.querySelectorAll('video')].map(e=>(e.currentSrc||e.src||((e.querySelector('source')||{}).src)||'').slice(0,60)), imgs:document.querySelectorAll('main img').length, text:(document.querySelector('main')||document.body).innerText.slice(-600)})")
+                            S3.put_object(Bucket=B, Key=RES.rsplit('/', 1)[0] + f'/debug_{iid}.json', Body=json.dumps(info, ensure_ascii=False, indent=1).encode())
+                            shot(pg, iid + '_collect'); print(iid, 'debug saved', len(info.get('videos', [])), 'video tags', flush=True)
+                        except Exception as e: print(iid, 'debug failed', type(e).__name__, flush=True)
                 for iid, pg in grp:
                     try: pg.close()
                     except Exception: pass
