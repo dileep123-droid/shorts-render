@@ -19,6 +19,10 @@ CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
 # (R2 write that only succeeds if nobody wrote it before) and runs; every other copy exits HERE - before the browser opens, so one
 # Meta account is never logged in twice.
 if CFG.get("race"):
+    try:
+        S3.head_object(Bucket=B, Key=CFG["dir"] + "STOP_" + CFG["name"]); print("race cancelled by lane", CFG["name"], flush=True); sys.exit(0)
+    except SystemExit: raise
+    except Exception: pass
     try: S3.put_object(Bucket=B, Key=CFG["dir"] + "race_" + CFG["name"] + ".claim", Body=os.environ.get("RACER", "github").encode(), IfNoneMatch="*")
     except Exception as e:
         if "PreconditionFailed" in str(e) or "412" in str(e): print("race lost - another host already runs", CFG["name"], flush=True); sys.exit(0)
