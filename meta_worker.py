@@ -27,6 +27,8 @@ if CFG.get("race"):
     except Exception as e:
         if "PreconditionFailed" in str(e) or "412" in str(e): print("race lost - another host already runs", CFG["name"], flush=True); sys.exit(0)
         raise
+# owner 5 Dec 16:05: a Kaggle winner uses the WHOLE Kaggle session (~11 h of the 12 h cap) and never quits for being idle
+if os.environ.get("RACER", "").startswith("kaggle"): CFG.update(max_min=630, hard_min=650, idle_min=600)
 # owner 28 Nov: Meta 4 allowed for text too (was: assert "session_4" not in CFG["session"], "Meta 4 is never u)
 T0 = time.time(); TABS = max(1, int(CFG.get("tabs") or 10)); DIR = CFG["dir"]; INBOX = DIR + "inbox/"
 SOFT, HARD = 60 * CFG.get("max_min", 285), 60 * CFG.get("hard_min", 305)
