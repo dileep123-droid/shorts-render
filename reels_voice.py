@@ -164,32 +164,26 @@ def save_item(it, pieces):
     return round(t, 1)
 
 def align(reel, items_by_lang, voice):
-    """one slot per line for all 6 languages: a much slower language (>1.15x median) is sped up (max 1.25x), the others wait"""
-    L = list(items_by_lang); pieces = {}
+    """owner 5 Dec 12:05: NO waiting gaps. Every language keeps its own natural flow (0.25 s between lines);
+    the VIDEO follows each language instead: video_slots.json gives, per language, how long each line's picture stays."""
+    L = list(items_by_lang); gap = np.zeros(int(0.25 * SR), dtype="<i2"); slots = {}
     for lg in L:
         s3.download_file(B, P + f"{reel}/{lg.lower()}_raw.flac", "a.flac"); a = dec("a.flac"); os.remove("a.flac")
-        info = get(f"{reel}/{lg.lower()}_lines.json")
-        pieces[lg] = {k: a[int(s * SR): int(e * SR)] for k, (s, e) in zip(info["keys"], info["times"])}
-    keys = items_by_lang["EN"]["keys"]; gap = int(0.15 * SR); slots = []; sped = 0
-    for k in keys:
-        dur = {lg: len(pieces[lg][k]) / SR for lg in L}; med = float(np.median(list(dur.values())))
-        for lg, s in dur.items():
-            if s > 1.15 * med + 0.3: pieces[lg][k] = tempo(pieces[lg][k], min(1.25, s / (1.15 * med))); sped += 1
-        slots.append(max(len(pieces[lg][k]) for lg in L) / SR)
-    for lg in L:
-        it = items_by_lang[lg]; cap = dict(zip(it["keys"], it.get("captions", it["texts"]))); buf, tl, t0 = [], [], 0.0
-        for k, slot in zip(keys, slots):
-            p = pieces[lg][k]; buf += [p, np.zeros(int(slot * SR) - len(p) + gap, dtype="<i2")]
-            tl.append({"key": k, "start_time": round(t0, 3), "end_time": round(t0 + len(p) / SR, 3), "slot_end": round(t0 + slot, 3), "text": cap.get(k, ""), "confidence": 1.0})
-            t0 += slot + gap / SR
+        info = get(f"{reel}/{lg.lower()}_lines.json"); it = items_by_lang[lg]
+        cap = dict(zip(it["keys"], it.get("captions", it["texts"]))); buf, tl, t0 = [], [], 0.0
+        for k, (s, e) in zip(info["keys"], info["times"]):
+            p = a[int(s * SR): int(e * SR)]
+            if buf: buf.append(gap); t0 += 0.25
+            tl.append({"key": k, "start_time": round(t0, 3), "end_time": round(t0 + len(p) / SR, 3), "text": cap.get(k, ""), "confidence": 1.0})
+            buf.append(p); t0 += len(p) / SR
         enc(np.concatenate(buf), "o.m4a", ["-ac", "1", "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart"])
         put_file(f"{reel}/{lg.lower()}.m4a", "o.m4a", "audio/mp4"); os.remove("o.m4a")
         put(f"{reel}/{lg.lower()}_timings.json", {"track": f"{reel}__{lg.lower()}", "reel_id": reel, "language": lg.lower(), "speaker": voice,
-            "method": f"gemini_tts:{MODEL}+packed+aligned", "duration": round(t0, 3), "line_count": len(tl), "audio_key": f"voice/{reel}/{lg.lower()}.m4a", "lines": tl})
-    total = round(sum(slots) + gap / SR * len(slots), 2)
-    put(f"{reel}/video_slots.json", {"reel": reel, "slots": [{"key": k, "seconds": round(s + gap / SR, 3)} for k, s in zip(keys, slots)], "total": total})
-    put(f"{reel}/voice_done.json", {"voice": voice, "langs": L, "video_seconds": total, "sped_lines": sped, "made": time.strftime("%F %T UTC")})
-    log(f"ALIGNED {reel[:50]}: {len(keys)} lines, video {total:.0f}s, {sped} slow lines sped up")
+            "method": f"gemini_tts:{MODEL}+packed", "duration": round(t0, 3), "line_count": len(tl), "audio_key": f"voice/{reel}/{lg.lower()}.m4a", "lines": tl})
+        slots[lg] = {"total": round(t0, 2), "lines": [{"key": x["key"], "start": x["start_time"], "end": x["end_time"] + (0.25 if n < len(tl) - 1 else 0)} for n, x in enumerate(tl)]}
+    put(f"{reel}/video_slots.json", {"reel": reel, "per_language": slots})
+    put(f"{reel}/voice_done.json", {"voice": voice, "langs": L, "seconds": {lg: slots[lg]["total"] for lg in L}, "made": time.strftime("%F %T UTC")})
+    log(f"VOICED {reel[:50]}: " + ", ".join(f"{lg} {slots[lg]['total']:.0f}s" for lg in L))
 
 def main():
     q = get("queue.json", []); st = get("state.json", {"done": {}, "tries": {}, "held": {}, "aligned": {}})
