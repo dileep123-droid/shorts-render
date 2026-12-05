@@ -15,6 +15,14 @@ S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_ke
                   aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
 B = "eduorbex-media"
 CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
+# owner 5 Dec 13:40 RACE: the same worker cfg is started on GitHub + Kaggle accounts at once. The FIRST host to get here claims it
+# (R2 write that only succeeds if nobody wrote it before) and runs; every other copy exits HERE - before the browser opens, so one
+# Meta account is never logged in twice.
+if CFG.get("race"):
+    try: S3.put_object(Bucket=B, Key=CFG["dir"] + "race_" + CFG["name"] + ".claim", Body=os.environ.get("RACER", "github").encode(), IfNoneMatch="*")
+    except Exception as e:
+        if "PreconditionFailed" in str(e) or "412" in str(e): print("race lost - another host already runs", CFG["name"], flush=True); sys.exit(0)
+        raise
 # owner 28 Nov: Meta 4 allowed for text too (was: assert "session_4" not in CFG["session"], "Meta 4 is never u)
 T0 = time.time(); TABS = max(1, int(CFG.get("tabs") or 10)); DIR = CFG["dir"]; INBOX = DIR + "inbox/"
 SOFT, HARD = 60 * CFG.get("max_min", 285), 60 * CFG.get("hard_min", 305)
