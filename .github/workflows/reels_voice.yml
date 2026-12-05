@@ -1,0 +1,38 @@
+name: reels-voice
+
+run-name: eduorbex reel voices (packed, owner keys)
+
+# Owner 5 Dec 2026: reel voices are made on GitHub, not on the laptop, and saved to R2 (staging s2work/reels_voice/).
+# One run at a time (one key at a time); the log prints counts only, every key is masked.
+
+on:
+  workflow_dispatch:
+    inputs:
+      cap: { description: 'max requests per key per Pacific day', required: false, default: '10' }
+
+concurrency:
+  group: reels-voice
+  cancel-in-progress: false
+
+env:
+  CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+  CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+  CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+  GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
+  CAP: ${{ inputs.cap }}
+  RUN_MIN: '320'
+
+jobs:
+  voice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q boto3 numpy
+      - run: |
+          mkdir -p ff && cd ff
+          curl -sSL --fail -o ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2025-05-31-14-01/ffmpeg-N-119779-g6c291232cf-linux64-gpl.tar.xz
+          tar -xf ff.tar.xz && cp */bin/ffmpeg . && rm -rf ff.tar.xz */
+      - run: mkdir -p work && cd work && FFMPEG=$GITHUB_WORKSPACE/ff/ffmpeg python ../reels_voice.py
