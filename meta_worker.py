@@ -9,6 +9,11 @@
 #   Exits after idle_min (20) with nothing to do. <dir>heartbeat.json every loop. <dir>STOP_ALL or <dir>STOP_<name> (R2) -> stop claiming, finish collecting, exit. Logged out / checkpoint / limit -> exit at once.
 # This public log prints only item names, states and counts; prompts, chat links and answers live only in the private R2 bucket.
 import json, os, re, sys, time, random
+# 6 Dec 2026 owner: PUBLIC_LOG=1 (set by the night-runner PUBLIC repo workflow) -> the log shows COUNTS ONLY: no job names (= reel names),
+# no account/session file, no worker/cfg name, no exception text (Playwright/boto messages can carry chat URLs or R2 keys).
+# Without PUBLIC_LOG the log is exactly as before.
+PUBLIC = os.environ.get("PUBLIC_LOG") == "1"
+if PUBLIC: sys.excepthook = lambda t_, v_, tb_: print("worker error", t_.__name__, flush=True)
 import boto3
 from botocore.config import Config
 S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_key_id=os.environ["CF_R2_ACCESS_KEY_ID"],
@@ -20,12 +25,12 @@ CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
 # Meta account is never logged in twice.
 if CFG.get("race"):
     try:
-        S3.head_object(Bucket=B, Key=CFG["dir"] + "STOP_" + CFG["name"]); print("race cancelled by lane", CFG["name"], flush=True); sys.exit(0)
+        S3.head_object(Bucket=B, Key=CFG["dir"] + "STOP_" + CFG["name"]); print("race cancelled by lane", "" if PUBLIC else CFG["name"], flush=True); sys.exit(0)
     except SystemExit: raise
     except Exception: pass
     try: S3.put_object(Bucket=B, Key=CFG["dir"] + "race_" + CFG["name"] + ".claim", Body=os.environ.get("RACER", "github").encode(), IfNoneMatch="*")
     except Exception as e:
-        if "PreconditionFailed" in str(e) or "412" in str(e): print("race lost - another host already runs", CFG["name"], flush=True); sys.exit(0)
+        if "PreconditionFailed" in str(e) or "412" in str(e): print("race lost - another host already runs", "" if PUBLIC else CFG["name"], flush=True); sys.exit(0)
         raise
 # owner 5 Dec 16:05: a Kaggle winner uses the WHOLE Kaggle session (~11 h of the 12 h cap) and never quits for being idle
 if os.environ.get("RACER", "").startswith("kaggle"): CFG.update(max_min=630, hard_min=650, idle_min=600)
@@ -39,7 +44,20 @@ def put(k, body, ct="text/plain; charset=utf-8"): S3.put_object(Bucket=B, Key=k,
 def get(k):
     try: return S3.get_object(Bucket=B, Key=k)["Body"].read()
     except Exception: return None
-def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
+_EV = {}; _EV_T = [time.time()]
+def log(*a):
+    if not PUBLIC: print(time.strftime("%H:%M:%S"), *a, flush=True); return
+    if len(a) >= 2 and isinstance(a[0], str) and a[0] in R:   # per-item line (a[0] = job name): count it, print totals every 5 min
+        ev = str(a[1]) + (" " + str(a[2]).split(" (")[0][:30] if str(a[1]) == "STATE" and len(a) > 2 else "")
+        _EV[ev] = _EV.get(ev, 0) + 1
+        if time.time() - _EV_T[0] >= 300: _ev_flush()
+        return
+    if a and a[0] == "worker": a = ("worker start", "tabs", TABS)
+    if a and a[0] == "worker end": _ev_flush()
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+def _ev_flush():
+    _EV_T[0] = time.time()
+    if _EV: print(time.strftime("%H:%M:%S"), "events", json.dumps(_EV, sort_keys=True), "counts", json.dumps(CNT), flush=True); _EV.clear()
 STATE = "/tmp/meta_state.json"; open(STATE, "wb").write(get(CFG["session"]))
 from playwright.sync_api import sync_playwright
 LIMIT_WORDS = ["reached your limit", "reached the limit", "message limit", "usage limit", "rate limit", "limit reached", "daily limit",
@@ -170,9 +188,81 @@ def heartbeat(extra=None):
     hb = {"t": time.time(), "at": time.strftime("%F %T"), "minutes": round((time.time() - T0) / 60, 1), "account": ACCOUNT, "tabs": TABS,
           "open": sum(1 for it in ITEMS.values() if not it.get("finished")), **CNT, "account_stop": STOP["v"], "claiming": claiming()}
     hb["name"] = CFG.get("name")
+    if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
 def claiming(): return not STOP["v"] and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
+
+# ---------------- 6 Dec 2026 owner: CLIP jobs on the SAME text worker (Meta 10-22 only; lane.py decides who gets them) ----------------
+# Inbox item {"kind": "clip", "name", "prompt", "out", "max_min", "clip": {id, reel, key, shot, sec, ref_image_r2_key|null}, "chat"?}
+#   send   : tab-closing method; optional reference picture via input[type=file] (+12 s), prompt, Enter, chat link, 8 s, close the tab.
+#   collect: reopen the chat, read the <video> src (the bytes are never loaded: mp4 requests stay aborted) -> PRIVATE R2
+#            s2work/clips/links/<clip id>.json {src, chat, t, account, job}; the dileep143 downloader fetches it at once (links expire).
+#   quota / no-video reply -> R2 s2work/clips/accounts/<n>.json (CLIP_LIMITED + until / NO_VIDEO); this worker stops taking clip
+#            jobs (they come back as "CLIP OFF" -> lane requeues them elsewhere) and keeps doing TEXT. Clip states never contain the words
+#            the text side treats as an account stop, so a clip reply can never stop the text worker.
+# Only active when the cfg says "clips": true (lane sets it for Meta 10-22). Without clip items the text path is unchanged.
+CLIPS_ON = bool(CFG.get("clips"))
+try: ACC_N = int(re.search(r"/w(\d+)/?$", DIR).group(1))
+except Exception: ACC_N = 0
+CLIP = {"off": "", "strikes": 0}
+P_LINKS, P_CACC = "s2work/clips/links/", "s2work/clips/accounts/"
+CLIP_QUOTA_H = float(CFG.get("clip_quota_h", 24))   # META_RULEBOOK D06: video limit resets in < 24 h; lane probes with ONE clip after `until`
+CLIP_FIRST_S, CLIP_RELOOK_S, CLIP_IMG_STRIKES = 120, 60, 3
+# same patterns as clip/clip_worker.py classify() (keep in step)
+C_QUOTA = re.compile(r"reached (your|the) (daily |video |usage )?limit|limit (reached|for (today|videos?))|daily limit|usage limit|"
+                     r"try again (tomorrow|later|in \d+ (hours?|minutes?))|come back tomorrow|create more media with ai tomorrow|too many (requests|videos|messages)|slow down|"
+                     r"against the rules|temporarily (blocked|restricted)|out of (video )?(credits|generations)|\bquota\b", re.I)
+C_NOVIDEO = re.compile(r"(can.?t|cannot|unable to|not able to|don.?t have the ability to) (create|make|generate|produce) (videos|video clips|animations)\b|"
+                       r"video (generation|creation|feature)s? (is |are )?(not|n.?t) (available|supported|enabled)|"
+                       r"(isn.?t|is not|not yet) available for your account|"
+                       r"i can only (create|make|generate) (images|pictures|photos)", re.I)
+C_REFUSED = re.compile(r"(can.?t|cannot|won.?t|unable to|not able to) (help with|create|make|generate) (that|this)|"
+                       r"against (our|my|meta.?s) (policies|policy|guidelines)|violates?|not allowed to (create|generate)", re.I)
+def c_strip(page, prompt):
+    p = page or ""
+    for chunk in re.split(r"\n\s*\n|(?<=[.!?])\s+", prompt or ""):
+        if len(chunk.strip()) > 25: p = p.replace(chunk.strip(), " ")
+    return p
+C_COUNTRY = re.compile(r"(isn.?t|is not|not yet|not) (yet )?available (yet )?in your (country|region)", re.I)   # D10: the RUNNER's region, not the account -> retry
+def c_classify(page, prompt):
+    """-> quota | no_video | refused | '' ; only the last 1500 chars of the page after our own prompt is removed (D13)."""
+    t = c_strip(page, prompt)[-1500:]
+    if C_COUNTRY.search(t): return "country"
+    for kind, rx in (("quota", C_QUOTA), ("no_video", C_NOVIDEO), ("refused", C_REFUSED)):
+        if rx.search(t): return kind
+    return ""
+JS_MEDIA = """()=>{const v=[...document.querySelectorAll('video')].map(e=>e.currentSrc||e.src||(e.querySelector('source')||{}).src||'');
+  const https=[...new Set(v.filter(x=>/^https?:/.test(x)))]; https.sort((a,b)=>(/fbcdn|scontent/.test(b)?1:0)-(/fbcdn|scontent/.test(a)?1:0));
+  return {videos:https, blobs:v.filter(x=>/^blob:/.test(x)).length,
+          images:[...document.querySelectorAll('main img')].filter(e=>e.naturalWidth>=400 && /fbcdn|scontent/.test(e.currentSrc||e.src||'')).length};}"""
+def clip_acc_read():
+    try: return json.loads(get(P_CACC + f"{ACC_N}.json") or b"{}")
+    except Exception: return {}
+def clip_acc_check():
+    """at start: an account already marked NO_VIDEO / LOGGED_OUT, or CLIP_LIMITED until a later time, takes no clip jobs."""
+    if not CLIPS_ON: return
+    st = clip_acc_read()
+    if st.get("state") in ("NO_VIDEO", "LOGGED_OUT"): CLIP["off"] = st["state"]
+    elif st.get("state") == "CLIP_LIMITED" and float(st.get("until") or 0) > time.time(): CLIP["off"] = "CLIP_LIMITED"
+def clip_acc_mark(kind):
+    """read-merge-write the clip account file; an existing NO_VIDEO / LOGGED_OUT drop is never downgraded."""
+    if CLIP["off"]: return
+    st = clip_acc_read(); now = time.time()
+    if st.get("state") in ("NO_VIDEO", "LOGGED_OUT"): CLIP["off"] = st["state"]; return
+    st.update(account=ACC_N, t=now, at=time.strftime("%F %T"), by="meta_worker", worker=CFG.get("name"), reason=kind, dropped_at=time.strftime("%F %T"))
+    if kind == "no_video": st["state"] = "NO_VIDEO"; st.pop("until", None)
+    else: st["state"] = "CLIP_LIMITED"; st["until"] = now + CLIP_QUOTA_H * 3600
+    try: put(P_CACC + f"{ACC_N}.json", json.dumps(st), "application/json")
+    except Exception: pass
+    CLIP["off"] = st["state"]; log("clip account mark", st["state"])
+def clip_state(it, st, pg=None, ok=False):
+    """final state of a clip item (never routed through set_state: its stop words would end the TEXT worker)."""
+    R[it["name"]]["state"] = st; log(it["name"], "STATE", st)
+    if pg is not None and not ok: evidence(pg, it)
+    it["finished"] = True; k = "clip_ok" if ok else "clip_failed"; CNT[k] = CNT.get(k, 0) + 1
+    save_item(it)
+clip_acc_check()
 
 with sync_playwright() as p:
     br = p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled"])
@@ -198,6 +288,7 @@ with sync_playwright() as p:
         try: li = pg.evaluate("()=>[...document.querySelectorAll('a,button,[role=button]')].some(b=>/^(log in|login|sign in)$/i.test((b.innerText||'').trim()))")
         except Exception: li = False
         if li: set_state(it, "LOGGED OUT (log-in button on page)", pg); close(pg); return None
+        if it.get("kind") == "clip": return clip_type(it, pg)
         ensure_mode(pg, it)
         if it.get("attach") and it.get("method") == "link" and not it.get("inline_done"):   # owner 28 Nov 20:50: laptop test - Meta opened a private 2-h link and answered in 40 s
             try:
@@ -249,6 +340,20 @@ with sync_playwright() as p:
         time.sleep(1.5); ed.click(); pg.keyboard.insert_text(it["prompt"]); time.sleep(2.5); pg.keyboard.press("Enter")
         return pg
 
+    def clip_type(it, pg):
+        """clip send (clip_worker.MetaBrowser.send, proven 6 Dec on Meta 14): reference picture first (6 + 6 s), then the prompt + Enter."""
+        time.sleep(1.5)
+        rk = (it.get("clip") or {}).get("ref_image_r2_key")
+        if rk:
+            b_ = get(rk)
+            if not b_: clip_state(it, "CLIP FAILED (reference picture missing in R2)"); close(pg); return None
+            fp = "/tmp/clipref_" + re.sub(r"[^A-Za-z0-9_.-]", "_", it["name"]) + (os.path.splitext(rk)[1] or ".jpg"); open(fp, "wb").write(b_)
+            try: pg.locator("input[type=file]").first.set_input_files([fp]); time.sleep(12); R[it["name"]]["ref"] = 1
+            except Exception as e: clip_state(it, "CLIP FAILED (reference upload " + type(e).__name__ + ")", pg); close(pg); return None
+        ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
+        ed.click(); pg.keyboard.insert_text(it["prompt"]); time.sleep(1); pg.keyboard.press("Enter")
+        return pg
+
     def send_group(group):
         pages = []; pre = {}
         if FAST:   # open every tab of the group at once (loads run in parallel), then type into each
@@ -273,11 +378,19 @@ with sync_playwright() as p:
                         if not pg.evaluate(JS_SEND): pg.keyboard.press("Enter")
                     except Exception: pass
             time.sleep(1)
+        if any(it.get("kind") == "clip" for it, _ in pages): time.sleep(8)   # clips: 18 Nov fix - a chat closed too fast after sending is lost
         for it, pg in pages:
             url = pg.url if pg.url.rstrip("/") != BASE else None
             if url:
                 it["chat"] = url; it["sent_t"] = time.time(); R[it["name"]].update({"state": "sent", "sent_after_min": round((time.time() - it["claimed_t"]) / 60, 1)})
+                if it.get("kind") == "clip": it["next_check"] = it["sent_t"] + CLIP_FIRST_S   # first look after the ~2-min render
                 put(it["out"] + "chat.json", json.dumps({"chat": url, "account": ACCOUNT}), "application/json"); save_item(it); CNT["sent"] += 1; log(it["name"], "SENT")
+            elif it.get("kind") == "clip":   # never the text LIMIT_WORDS path: a video-quota page must not stop the text worker
+                try: body = pg.evaluate(JS_PAGE)
+                except Exception: body = ""
+                k_ = c_classify(body, it["prompt"])
+                if k_ in ("quota", "no_video"): clip_acc_mark(k_); clip_state(it, "CLIP OFF (" + k_ + " before send)", pg)
+                else: clip_state(it, "CLIP NOT SENT", pg)
             else:
                 try: body = pg.evaluate(JS_PAGE).lower()[-600:]
                 except Exception: body = ""
@@ -309,7 +422,65 @@ with sync_playwright() as p:
                 set_state(it, "SHORT/NO ANSWER" + (" (limit/login words)" if lim else " (no answer yet; prompt shown, nothing written)"), pg)
         else: set_state(it, "DONE" if stable else "DONE (hit max time, may be cut)")
 
+    def clip_link(it, media):
+        """the clip's video link -> private R2 for the dileep143 downloader (it deletes the record once the mp4 is safe)."""
+        cj = dict(it.get("clip") or {}); cid = cj.get("id") or it["name"]
+        rec = {"clip_id": cid, "src": media["videos"][0], "srcs": media["videos"][:4], "share": None, "chat": it["chat"], "t": time.time(),
+               "at": time.strftime("%F %T"), "account": ACC_N, "worker": CFG.get("name"), "lane_key": it["name"], "job": dict(cj, prompt=it["prompt"])}
+        put(P_LINKS + cid + ".json", json.dumps(rec, ensure_ascii=False), "application/json")
+
+    def clip_decide(it, pg, media, busy, text):
+        r = R[it["name"]]; now = time.time(); age = (now - it["sent_t"]) / 60; it["looks"] = it.get("looks", 0) + 1
+        r.update(looks=it["looks"], blobs=media.get("blobs", 0), images=media.get("images", 0))
+        if media.get("videos"):
+            clip_link(it, media); CLIP["strikes"] = 0; r["answer_after_min"] = round(age, 1); clip_state(it, "CLIP LINK", ok=True); return
+        k_ = c_classify(text, it["prompt"])
+        if k_ in ("quota", "no_video"): clip_acc_mark(k_); clip_state(it, "CLIP OFF (" + k_ + ")", pg); return
+        if k_ == "refused" and not busy: clip_state(it, "CLIP REFUSED", pg); return
+        if k_ == "country" and not busy: clip_state(it, "CLIP RETRY (country page)", pg); return   # D10: never an account mark
+        if age >= it.get("max_min", 25):
+            if not busy and media.get("images") and not (it.get("clip") or {}).get("ref_image_r2_key"):   # finished answer = picture, not video
+                CLIP["strikes"] += 1   # D07: weak results never switch an account off - only Meta's own "can't create videos" text does
+                clip_state(it, "CLIP IMAGE ONLY", pg); return
+            clip_state(it, "CLIP TIMEOUT" + (" (blob only)" if media.get("blobs") else ""), pg); return
+        it["next_check"] = now + CLIP_RELOOK_S
+
+    def collect_clips(group):
+        tabs = []
+        for it in group:
+            pg = None
+            try:
+                pg = ctx.new_page(); pg.set_default_timeout(90000); pg.goto(it["chat"], wait_until="commit", timeout=120000); tabs.append((it, pg))
+            except Exception as e: log(it["name"], "collect retry", type(e).__name__); close(pg); it["next_check"] = time.time() + CLIP_RELOOK_S
+        ok = []
+        for it, pg in tabs:
+            try:
+                pg.wait_for_load_state("domcontentloaded", timeout=120000)
+                if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); continue
+                ok.append((it, pg))
+            except Exception as e: log(it["name"], "collect retry", type(e).__name__); close(pg); it["next_check"] = time.time() + CLIP_RELOOK_S
+        media = {it["name"]: {"videos": [], "blobs": 0, "images": 0} for it, _ in ok}
+        for _ in range(15):   # clip_worker.look: up to 15 s for the <video> tag
+            time.sleep(1)
+            left = [(it, pg) for it, pg in ok if not media[it["name"]]["videos"]]
+            if not left: break
+            for it, pg in left:
+                try: media[it["name"]] = pg.evaluate(JS_MEDIA)
+                except Exception: pass
+        for it, pg in ok:
+            try: busy = pg.evaluate(JS_BUSY)
+            except Exception: busy = True
+            try: text = pg.evaluate(JS_PAGE)
+            except Exception: text = ""
+            try: clip_decide(it, pg, media[it["name"]], busy, text)
+            except Exception as e: log(it["name"], "clip look error", type(e).__name__); it["next_check"] = time.time() + CLIP_RELOOK_S
+            close(pg)
+
     def collect_group(group):
+        cl = [it for it in group if it.get("kind") == "clip"]
+        if cl:
+            collect_clips(cl); group = [it for it in group if it.get("kind") != "clip"]
+            if not group: return
         tabs = []
         for it in group:
             pg = None
@@ -380,7 +551,12 @@ with sync_playwright() as p:
             it = json.loads(b); it["claimed_t"] = time.time()
             R[it["name"]] = {"name": it["name"], "account": ACCOUNT, "state": "started", "worker": CFG.get("name")}
             if it.get("chat"): it["sent_t"] = time.time() - 120; R[it["name"]]["state"] = "sent"   # collect-only item
-            ITEMS[it["name"]] = it; new.append(it); CNT["claimed"] += 1
+            ITEMS[it["name"]] = it; CNT["claimed"] += 1
+            if it.get("kind") == "clip":
+                R[it["name"]]["kind"] = "clip"
+                if not it.get("chat") and (not CLIPS_ON or CLIP["off"]):   # clip-limited / no video / old cfg: hand it straight back (lane requeues elsewhere)
+                    clip_state(it, "CLIP OFF (" + (CLIP["off"] or "clips not enabled") + ")"); continue
+            new.append(it)
         return new
 
     def claim_send():
