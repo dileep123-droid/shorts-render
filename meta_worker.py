@@ -15,6 +15,16 @@ import json, os, re, sys, time, random
 PUBLIC = os.environ.get("PUBLIC_LOG") == "1"
 if PUBLIC: sys.excepthook = lambda t_, v_, tb_: print("worker error", t_.__name__, flush=True)
 import boto3
+
+def short_ok(prompt, ans):   # 7 Dec 2026 owner: a short reply is a REAL answer when the prompt asked for a few KEY lines (1-line translation fixes were thrown away as "no answer")
+    try:
+        sec = prompt.split("LINES (KEY | EN | OLD):", 1)[1].split("CONTEXT", 1)[0] if "LINES (KEY | EN | OLD):" in prompt else ""
+        keys = re.findall(r"^([A-Z][A-Z0-9_]*) \| EN:", sec, re.M)
+        a = (ans or "").strip()
+        if not keys or "| EN:" in a or not re.search(r"DONE[\s.!]*$", a): return False
+        return all(re.search(r"^\s*" + k + r"\s*:", a, re.M) for k in keys)
+    except Exception: return False
+
 from botocore.config import Config
 S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_key_id=os.environ["CF_R2_ACCESS_KEY_ID"],
                   aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
@@ -411,7 +421,7 @@ with sync_playwright() as p:
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
-        if len(ans) < 300:
+        if len(ans) < 300 and not short_ok(it.get("prompt", ""), ans):
             # look for limit words OUTSIDE our own prompt text (27 Nov 18:25: the prompt itself contains "limit" / "log in" -> false account stops)
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
