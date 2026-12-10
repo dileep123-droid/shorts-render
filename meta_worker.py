@@ -86,6 +86,35 @@ JS_ANSWER = """(snip)=>{
  if (window.__links) window.__links=best?[...best.querySelectorAll('a[href]')].map(a=>a.href):[];
  return best?best.innerText:'';
 }"""
+# ---- 10 Dec 2026 owner: FOLLOW-UP INTO A SAVED CHAT (item key "followup": <chat url>). Same conversation, tab closed between turns. ----
+# In a long chat JS_ANSWER (largest block without the prompt) returns an older answer, and long prompts are collapsed behind
+# "Expand message". So: take the text AFTER the LAST occurrence of this prompt's first words; if the prompt's last words are
+# visible, start after them.
+JS_AFTER = r"""([head, tail])=>{
+ const root=document.querySelector('main')||document.body; const raw=root.innerText||'';
+ const rx=s=>new RegExp(s.trim().split(/\s+/).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'),'g');
+ let m, last=null; const rh=rx(head); while((m=rh.exec(raw))!==null){ last=m; if(m.index===rh.lastIndex) rh.lastIndex++; }
+ if(!last) return '';
+ let seg=raw.slice(last.index+last[0].length);
+ let lt=null; const rt=rx(tail); while((m=rt.exec(seg))!==null){ lt=m; if(m.index===rt.lastIndex) rt.lastIndex++; }
+ if(lt) seg=seg.slice(lt.index+lt[0].length);
+ else { const i=seg.indexOf('Expand message'); if(i>=0 && i<600) seg=seg.slice(i+14); }
+ return seg.replace(/\n\s*(Ask Meta AI|Ask anything)[^\n]*[\s\S]*$/,'').trim();
+}"""
+# how many times this prompt's first words are in the chat, not counting text still sitting in the composer (0 while it is unsent)
+JS_FU_COUNT = r"""(head)=>{
+ const ed=document.querySelector('[data-lexical-editor],[contenteditable="true"],textarea');
+ const et=ed?((ed.innerText||ed.value||'')+''):''; if(et.trim().length>5) return -1;
+ const raw=(document.querySelector('main')||document.body).innerText||'';
+ const rx=new RegExp(head.trim().split(/\s+/).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'),'g');
+ let c=0, m; while((m=rx.exec(raw))!==null){ c++; if(m.index===rx.lastIndex) rx.lastIndex++; } return c;
+}"""
+def fu_head(it): return " ".join(it["prompt"].split()[:8])
+def fu_tail(it): return " ".join(it["prompt"].split()[-8:])
+def read_ans(pg, it):
+    if it.get("followup"): return pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it)])
+    return pg.evaluate(JS_ANSWER, snip(it))
+def fu_done(it, ans): return bool(it.get("followup") and it.get("need") and it["need"] in (ans or "")[-600:])
 JS_BUSY = """()=>[...document.querySelectorAll('button,[role=button]')].some(b=>/^(stop|stop generating|stop responding)$/i.test((b.getAttribute('aria-label')||b.innerText||'').trim()))"""
 JS_MORE = """()=>{let n=0; for (const b of document.querySelectorAll('main button, main [role=button]')) {
   const t=(b.innerText||b.getAttribute('aria-label')||'').trim();
@@ -197,7 +226,7 @@ def close(pg):
 def heartbeat(extra=None):
     hb = {"t": time.time(), "at": time.strftime("%F %T"), "minutes": round((time.time() - T0) / 60, 1), "account": ACCOUNT, "tabs": TABS,
           "open": sum(1 for it in ITEMS.values() if not it.get("finished")), **CNT, "account_stop": STOP["v"], "claiming": claiming()}
-    hb["name"] = CFG.get("name")
+    hb["name"] = CFG.get("name"); hb["fu"] = 1
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
@@ -407,11 +436,49 @@ with sync_playwright() as p:
                 set_state(it, "NOT SENT" + (" (limit/login/check words on page)" if any(k in body for k in LIMIT_WORDS) else ""), pg)
             close(pg)
 
+    def send_followups(group):
+        """10 Dec: reopen each saved chat, type the next message of the same conversation, confirm it is in the chat, close the tab."""
+        tabs = []
+        for it in group:
+            pg = None
+            try:
+                pg = ctx.new_page(); pg.set_default_timeout(90000); pg.goto(it["followup"], wait_until="commit", timeout=120000); tabs.append((it, pg))
+            except Exception as e: set_state(it, "FOLLOWUP LOAD FAILED " + type(e).__name__); close(pg)
+        for it, pg in tabs:
+            if STOP["v"]:
+                close(pg); continue
+            try:
+                pg.wait_for_load_state("domcontentloaded", timeout=120000); time.sleep(3)
+                if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); continue
+                ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
+                ed.wait_for(state="visible", timeout=60000)
+                try: before = max(0, pg.evaluate(JS_FU_COUNT, fu_head(it)))
+                except Exception: before = 0
+                ensure_mode(pg, it)
+                time.sleep(1); ed.click(); pg.keyboard.insert_text(it["prompt"]); time.sleep(2.5)
+                sent = False
+                for _ in range(4):
+                    try:
+                        if not pg.evaluate(JS_SEND): pg.keyboard.press("Enter")
+                    except Exception: pg.keyboard.press("Enter")
+                    time.sleep(4)
+                    try: sent = pg.evaluate(JS_FU_COUNT, fu_head(it)) > before
+                    except Exception: sent = False
+                    if sent: break
+                if sent:
+                    it["chat"] = it["followup"]; it["sent_t"] = time.time()
+                    R[it["name"]].update({"state": "sent", "followup": 1, "sent_after_min": round((time.time() - it["claimed_t"]) / 60, 1)})
+                    put(it["out"] + "chat.json", json.dumps({"chat": it["chat"], "account": ACCOUNT}), "application/json"); save_item(it); CNT["sent"] += 1; log(it["name"], "SENT follow-up")
+                    time.sleep(4)
+                else: set_state(it, "FOLLOWUP NOT SENT", pg)
+            except Exception as e: set_state(it, "FOLLOWUP FAILED " + type(e).__name__, pg)
+            close(pg)
+
     def finish(it, pg, stable, ans):
         r = R[it["name"]]; r["stable"] = stable
         try: full = pg.evaluate(JS_PAGE)
         except Exception: full = ""
-        try: links = pg.evaluate("(snip)=>{window.__links=[1]; (" + JS_ANSWER + ")(snip); return window.__links;}", snip(it))
+        try: links = [] if it.get("followup") else pg.evaluate("(snip)=>{window.__links=[1]; (" + JS_ANSWER + ")(snip); return window.__links;}", snip(it))
         except Exception: links = []
         put(it["out"] + "page_full.txt", full); put(it["out"] + "answer.md", ans); put(it["out"] + "links.json", json.dumps(links, ensure_ascii=False), "application/json")
         m = re.search(r"Answered with (\d+) sub-?agents", full or "", re.I)
@@ -421,7 +488,7 @@ with sync_playwright() as p:
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
-        if len(ans) < 300 and not short_ok(it.get("prompt", ""), ans):
+        if len(ans) < 300 and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
             # look for limit words OUTSIDE our own prompt text (27 Nov 18:25: the prompt itself contains "limit" / "log in" -> false account stops)
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
@@ -509,18 +576,19 @@ with sync_playwright() as p:
         time.sleep(6)
         first = {}
         for it, pg in tabs:
-            try: first[it["name"]] = (pg.evaluate(JS_ANSWER, snip(it)), pg.evaluate(JS_BUSY))
+            try: first[it["name"]] = (read_ans(pg, it), pg.evaluate(JS_BUSY))
             except Exception: first[it["name"]] = ("", True)
         time.sleep(10 if FAST else 15)
         for it, pg in tabs:
-            try: ans = pg.evaluate(JS_ANSWER, snip(it)); busy = pg.evaluate(JS_BUSY)
+            try: ans = read_ans(pg, it); busy = pg.evaluate(JS_BUSY)
             except Exception: ans, busy = "", True
             a0, b0 = first[it["name"]]; n, prev = len(ans), it.get("prev_len", -1)
-            stable = n > 200 and n == len(a0) and not busy and not b0   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
+            stable = (n > 200 or fu_done(it, ans)) and n == len(a0) and not busy and not b0   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
             if stable:
                 try: more = pg.evaluate(JS_MORE)
                 except Exception: more = 0
                 if more and it.get("clicks", 0) < 5: it["clicks"] = it.get("clicks", 0) + more; stable = False
+            if stable and it.get("need") and it["need"] not in ans[-600:] and time.time() - it["sent_t"] < 60 * it.get("max_min", 15): stable = False   # 7 Dec: long Thinking answers were saved mid-thought -> wait for the end marker (e.g. DONE)
             it["prev_len"] = n
             # owner 28 Nov 17:20: Meta sometimes shows only the spinning logo and never answers -> ask once more IN THE SAME CHAT before giving up
             if not stable and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > 3 * 60:   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
@@ -573,9 +641,13 @@ with sync_playwright() as p:
         if not claiming(): return False
         got = claim()
         fresh = [it for it in got if not it.get("chat")]
-        for i in range(0, len(fresh), TABS):
+        new_ = [it for it in fresh if not it.get("followup")]; fu_ = [it for it in fresh if it.get("followup")]
+        for i in range(0, len(new_), TABS):
             if STOP["v"]: break
-            send_group(fresh[i:i + TABS]); heartbeat({"phase": "sending"})
+            send_group(new_[i:i + TABS]); heartbeat({"phase": "sending"})
+        for i in range(0, len(fu_), TABS):
+            if STOP["v"]: break
+            send_followups(fu_[i:i + TABS]); heartbeat({"phase": "sending follow-ups"})
         for it in fresh:
             if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
         return bool(got)
