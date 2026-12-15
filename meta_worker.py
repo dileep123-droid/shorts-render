@@ -71,7 +71,7 @@ def _ev_flush():
 STATE = "/tmp/meta_state.json"; open(STATE, "wb").write(get(CFG["session"]))
 from playwright.sync_api import sync_playwright
 LIMIT_WORDS = ["reached your limit", "reached the limit", "message limit", "usage limit", "rate limit", "limit reached", "daily limit",
-               "try again later", "log in", "suspicious", "confirm your identity", "checkpoint", "too many", "slow down"]
+               "try again later", "log in", "suspicious", "confirm your identity", "checkpoint", "too many requests", "too many messages", "slow down"]   # 15 Dec: plain "too many" matched Meta's own answers
 # 1 Dec 2026: "browsing is temporarily limited" = Meta web-search cooldown on this account, NOT a login/usage stop (it used to stop the whole worker)
 BROWSE_LIMIT = re.compile(r"browsing (is|has been) (temporarily )?limited|web browsing is limited|browsing hit a temporary limit|could not open the (file )?link because browsing", re.I)
 JS_PAGE = "()=>(document.querySelector('main')||document.body).innerText"
@@ -495,7 +495,9 @@ with sync_playwright() as p:
                 if len(chunk) > 40: page = page.replace(chunk.strip(), " ")
             if BROWSE_LIMIT.search(page[-2000:]): set_state(it, "SHORT/NO ANSWER (browsing cooldown on this account)", pg)
             else:
-                lim = any(k in page[-1500:] for k in LIMIT_WORDS)
+                _fl = (full or "").lower(); _pt = it["prompt"].lower().strip()[-60:]; _at = _fl.rfind(_pt) if len(_pt) > 20 else -1
+                _reg = _fl[_at + len(_pt):] if _at >= 0 else page[-1500:]   # 15 Dec: look ONLY at the text after our last message - Meta's earlier answers ("too many big new words") stopped accounts 11/17/18 by mistake
+                lim = any(k in _reg for k in LIMIT_WORDS)
                 set_state(it, "SHORT/NO ANSWER" + (" (limit/login words)" if lim else " (no answer yet; prompt shown, nothing written)"), pg)
         else: set_state(it, "DONE" if stable else "DONE (hit max time, may be cut)")
 
