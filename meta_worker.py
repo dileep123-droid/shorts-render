@@ -222,7 +222,7 @@ def evidence(pg, it):
 def set_state(it, st, pg=None):
     R[it["name"]]["state"] = st; log(it["name"], "STATE", st)
     if pg is not None and not st.startswith("DONE"): evidence(pg, it)
-    if re.search(r"LOGGED OUT|CHECKPOINT|NO PROMPT BOX|limit/login", st, re.I): STOP["v"] = st   # 1 Dec: was any "limit" (also matched "browsing limited")
+    if not STOP["v"] and re.search(r"LOGGED OUT|CHECKPOINT|NO PROMPT BOX|limit/login", st, re.I): STOP["v"] = st   # 17 Dec: keep the FIRST reason; it was overwritten by "NOT STARTED (account stop: ..." again and again, so the boss never saw the real reason and never switched the account back on (15 and 23 were off for a week)   # 1 Dec: was any "limit" (also matched "browsing limited")
     if not st.startswith(("sent", "started")): it["finished"] = True; CNT["done" if st.startswith("DONE") else "failed"] += 1
     save_item(it)
 def close(pg):
