@@ -114,6 +114,11 @@ def fu_tail(it): return " ".join(it["prompt"].split()[-8:])
 def read_ans(pg, it):
     if it.get("followup"): return pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it)])
     return pg.evaluate(JS_ANSWER, snip(it))
+def short_done(pg, it, busy):   # 17 Dec: a short complete answer ("NOTHING / DONE", one corrected line) was held until max_min, or the chat title was saved instead of it
+    if busy or it.get("need") != "DONE" or it.get("kind") == "clip": return ""
+    try: t = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it)]) or "").strip()
+    except Exception: return ""
+    return t if 4 <= len(t) <= 1200 and re.search(r"(?:^|\n)[\s*_#]*DONE[\s*_.!]*$", t) and fu_tail(it) not in " ".join(t.split()) else ""
 def fu_done(it, ans): return bool(it.get("followup") and it.get("need") and it["need"] in (ans or "")[-600:])
 JS_BUSY = """()=>[...document.querySelectorAll('button,[role=button]')].some(b=>/^(stop|stop generating|stop responding)$/i.test((b.getAttribute('aria-label')||b.innerText||'').trim()))"""
 JS_MORE = """()=>{let n=0; for (const b of document.querySelectorAll('main button, main [role=button]')) {
@@ -488,7 +493,7 @@ with sync_playwright() as p:
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
-        if len(ans) < 300 and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
+        if len(ans) < 300 and not it.get("short_done") and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
             # look for limit words OUTSIDE our own prompt text (27 Nov 18:25: the prompt itself contains "limit" / "log in" -> false account stops)
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
@@ -586,7 +591,11 @@ with sync_playwright() as p:
             except Exception: ans, busy = "", True
             a0, b0 = first[it["name"]]; n, prev = len(ans), it.get("prev_len", -1)
             stable = (n > 200 or fu_done(it, ans)) and n == len(a0) and not busy and not b0   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
-            if stable:
+            sd = "" if stable or n > 1200 else short_done(pg, it, busy or b0)
+            if sd:
+                if it.get("sd") == sd: ans = sd; n = len(sd); stable = True; it["short_done"] = True   # the same text in two looks
+                else: it["sd"] = sd; it["next_check"] = time.time() + 5
+            if stable and not sd:
                 try: more = pg.evaluate(JS_MORE)
                 except Exception: more = 0
                 if more and it.get("clicks", 0) < 5: it["clicks"] = it.get("clicks", 0) + more; stable = False
@@ -612,7 +621,7 @@ with sync_playwright() as p:
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + (15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
