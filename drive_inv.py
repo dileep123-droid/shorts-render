@@ -3,7 +3,7 @@ import json, urllib.parse, collections, drive_io
 def q(qs, tok=None):
     p={"q": qs, "fields": "nextPageToken,files(id,name,size,mimeType)", "pageSize": 1000}
     if tok: p["pageToken"]=tok
-    return drive_io._api("https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(p))
+    r=drive_io._api("https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(p)); return r if isinstance(r,dict) else json.load(r)
 def kids(pid):
     out=[]; tok=None
     while True:
