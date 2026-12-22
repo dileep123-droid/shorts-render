@@ -1,0 +1,58 @@
+# 22 Dec owner: delete from R2 ONLY files that are in Drive "BuBu TV Archive/R2/<same path>" with the SAME size; list what still needs copying.
+#   python r2_exact.py dry     -> counts per folder (nothing deleted)
+#   python r2_exact.py delete  -> deletes exactly the matched files (same rules), record saved to Drive "BuBu TV Archive/r2_cleanup_<stamp>.json"
+# Protected (4 Dec rule): app folders (only s2work/ is touched), s2work/shorts1/sfx, s2work/shorts1/gh_prod, s2work/rvc2, meta_tunnel, _transfer,
+# anything changed in the last 14 days. s2work/ai_lane is not listed (4.6M job files; Drive has almost none). Public log = counts only.
+import json, os, sys, time, collections, urllib.parse, boto3, datetime
+from botocore.config import Config
+import drive_io
+MODE = sys.argv[1]
+S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_key_id=os.environ["CF_R2_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
+B = "eduorbex-media"
+def q(qs, tok=None):
+    p = {"q": qs, "fields": "nextPageToken,files(id,name,size,mimeType)", "pageSize": 1000}
+    if tok: p["pageToken"] = tok
+    r = drive_io._api("https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(p)); return r if isinstance(r, dict) else json.load(r)
+def kids(pid):
+    out = []; tok = None
+    while True:
+        r = q(f"'{pid}' in parents and trashed=false", tok); out += r.get("files", []); tok = r.get("nextPageToken")
+        if not tok: return out
+pid = "root"
+for part in ["BuBu TV Archive", "R2"]: pid = [f for f in kids(pid) if f["name"] == part and f["mimeType"].endswith("folder")][0]["id"]
+DRV = {}
+def walk(pid, path):
+    for f in kids(pid):
+        p = (path + "/" + f["name"]).strip("/")
+        if f["mimeType"].endswith("folder"): walk(f["id"], p)
+        elif p in DRV: DRV[p] = -1   # duplicate names in Drive -> never treat as an exact copy
+        else: DRV[p] = int(f.get("size", 0) or 0)
+walk(pid, ""); print("drive files", len(DRV), flush=True)
+PROT = ("s2work/shorts1/sfx/", "s2work/shorts1/gh_prod/", "s2work/rvc2/", "s2work/meta_tunnel/", "_transfer/", "s2work/ai_lane/")
+cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+tops = sorted({k.split("/")[1] for k in DRV if k.startswith("s2work/")} | set(os.environ.get("EXTRA_TOPS", "").split(",")) - {""})
+pg = S3.get_paginator("list_objects_v2"); st = collections.defaultdict(lambda: collections.Counter()); DEL = []
+top_r2 = [p["Prefix"].split("/")[1] for p in S3.list_objects_v2(Bucket=B, Prefix="s2work/", Delimiter="/").get("CommonPrefixes", [])]
+for t in top_r2:
+    if t == "ai_lane": continue
+    for page in pg.paginate(Bucket=B, Prefix=f"s2work/{t}/"):
+        for o in page.get("Contents", []):
+            k, s = o["Key"], o["Size"]; c = st[t]
+            if k.startswith(PROT) or o["LastModified"] > cut: c["keep_protected_n"] += 1; c["keep_protected_b"] += s
+            elif DRV.get(k) == s: c["exact_n"] += 1; c["exact_b"] += s; DEL.append(k)
+            elif k in DRV: c["size_diff_n"] += 1; c["size_diff_b"] += s
+            else: c["copy_n"] += 1; c["copy_b"] += s
+G = lambda b: f"{b / 1e9:.1f} GB"
+for t in sorted(st, key=lambda t: -sum(v for k, v in st[t].items() if k.endswith("_b"))):
+    c = st[t]; print(f"RESULT {t}: exact-on-Drive {c['exact_n']} ({G(c['exact_b'])}) | NOT on Drive {c['copy_n']} ({G(c['copy_b'])}) | size differs {c['size_diff_n']} ({G(c['size_diff_b'])}) | protected/recent {c['keep_protected_n']} ({G(c['keep_protected_b'])})")
+T = lambda f: sum(st[t][f] for t in st)
+print(f"RESULT TOTAL exact {T('exact_n')} ({G(T('exact_b'))}) | not on Drive {T('copy_n')} ({G(T('copy_b'))}) | size differs {T('size_diff_n')} | protected/recent {T('keep_protected_n')} ({G(T('keep_protected_b'))})")
+if MODE == "delete":
+    stamp = time.strftime("%Y%m%d_%H%M"); json.dump(DEL, open("/tmp/rec.json", "w"))
+    arch = [f for f in kids("root") if f["name"] == "BuBu TV Archive"][0]["id"]
+    drive_io.put_file("/tmp/rec.json", arch, f"r2_cleanup_{stamp}.json"); print("RESULT record saved to Drive", len(DEL), flush=True)
+    n = 0
+    for i in range(0, len(DEL), 1000):
+        r = S3.delete_objects(Bucket=B, Delete={"Objects": [{"Key": k} for k in DEL[i:i + 1000]], "Quiet": True}); n += len(DEL[i:i + 1000]) - len(r.get("Errors", []))
+    print(f"RESULT deleted {n} of {len(DEL)}")
