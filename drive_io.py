@@ -1,18 +1,24 @@
 # Owner 24 Nov 2026: Meta clips are stored in Google Drive (GitHub's internet, not the home connection); R2 keeps a working copy.
 # Drive login comes from the DRIVE_TOKEN secret (never printed). Folder: "Dileep Explains Meta Clips/<batch>/".
-import json, os, urllib.request, urllib.parse
+import urllib.error, json, os, urllib.request, urllib.parse
 ROOT = "Dileep Explains Meta Clips"
 _tok = [None]; _fid = {}
-def _token():
-    if _tok[0]: return _tok[0]
+_tok_at = [0.0]
+def _token(force=False):   # 22 Dec fix: Google access tokens expire after 1 h -> renew every 45 min (jobs > 1 h died with 401)
+    import time as _t
+    if _tok[0] and not force and _t.time() - _tok_at[0] < 45 * 60: return _tok[0]
+    _tok_at[0] = _t.time()
     d = json.loads(os.environ["DRIVE_TOKEN"])
     body = urllib.parse.urlencode({"client_id": d["client_id"], "client_secret": d["client_secret"],
                                    "refresh_token": d["refresh_token"], "grant_type": "refresh_token"}).encode()
     _tok[0] = json.load(urllib.request.urlopen(d.get("token_uri") or "https://oauth2.googleapis.com/token", data=body, timeout=60))["access_token"]
     return _tok[0]
 def _api(url, method="GET", data=None, headers=None):
-    h = {"Authorization": "Bearer " + _token()}; h.update(headers or {})
-    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=h, method=method), timeout=300)
+    for _i in (0, 1):
+        h = {"Authorization": "Bearer " + _token(force=_i == 1)}; h.update(headers or {})
+        try: return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=h, method=method), timeout=300)
+        except urllib.error.HTTPError as e:
+            if e.code != 401 or _i: raise
 def _q(q):
     u = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode({"q": q, "fields": "files(id,name,size)", "pageSize": 1000})
     return json.load(_api(u)).get("files", [])
