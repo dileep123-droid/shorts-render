@@ -41,13 +41,27 @@ class LaneS3:
         if not getattr(self.tl, "d", None): self.tl.d = build("drive", "v3", credentials=self.c, cache_discovery=False)
         return self.tl.d
 
+    def _reset(self, http=None):   # 22 Dec: a dropped connection stays in httplib2's cache -> every retry failed with BrokenPipeError and the worker died
+        for h in (http, getattr(getattr(self.tl, "d", None), "_http", None)):
+            h = getattr(h, "http", h)
+            cs = getattr(h, "connections", None)
+            if cs:
+                for c in list(cs.values()):
+                    try: c.close()
+                    except Exception: pass
+                cs.clear()
+
+    @staticmethod
+    def _temp(e):
+        s = str(e)
+        return isinstance(e, OSError) or type(e).__name__ in ("IncompleteRead", "BadStatusLine", "RemoteDisconnected", "CannotSendRequest", "ResponseNotReady", "ServerNotFoundError", "TransportError") or any(x in s for x in ("403", "429", "500", "502", "503", "timed out", "Connection", "SSL", "10054", "forcibly closed"))
+
     def _ex(self, req):
         for i in range(6):
             try:
                 self.calls += 1; return req.execute()
             except Exception as e:
-                s = str(e)
-                if any(x in s for x in ("403", "429", "500", "502", "503", "timed out", "Connection", "SSL")) and i < 5: time.sleep(2 * (i + 1)); continue
+                if self._temp(e) and i < 5: self._reset(getattr(req, "http", None)); time.sleep(2 * (i + 1)); continue
                 raise
 
     def _lane(self, k): return k.startswith("s2work/ai_lane/") and not _R2_KEEP.match(k)
@@ -76,15 +90,18 @@ class LaneS3:
         if not self._lane(Key): return self.real.get_object(Bucket=Bucket, Key=Key, **kw)
         f = self._find(Key)
         if not f: raise _NoKey(Key)
-        buf = io.BytesIO(); dl = MediaIoBaseDownload(buf, self.d.files().get_media(fileId=f["id"]))
-        try:
-            done = False
-            while not done: _, done = dl.next_chunk()
-        except Exception as e:
-            if "404" in str(e):
-                with self.L: self.idx.pop(Key, None)
-                raise _NoKey(Key)
-            raise
+        for i in range(6):   # 22 Dec: reads had no retry at all
+            buf = io.BytesIO(); dl = MediaIoBaseDownload(buf, self.d.files().get_media(fileId=f["id"]))
+            try:
+                done = False
+                while not done: _, done = dl.next_chunk()
+                break
+            except Exception as e:
+                if "404" in str(e):
+                    with self.L: self.idx.pop(Key, None)
+                    raise _NoKey(Key)
+                if self._temp(e) and i < 5: self._reset(); time.sleep(2 * (i + 1)); continue
+                raise
         self.calls += 1; b = buf.getvalue()
         return {"Body": io.BytesIO(b), "ContentLength": len(b), "LastModified": _dt(f["modifiedTime"])}
 
