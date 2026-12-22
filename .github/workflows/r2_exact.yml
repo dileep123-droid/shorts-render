@@ -1,0 +1,20 @@
+name: r2-exact
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { description: 'dry or delete', required: true, default: 'dry' }
+env:
+  CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+  CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+  CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+  DRIVE_TOKEN: ${{ secrets.DRIVE_TOKEN }}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q boto3
+      - run: python r2_exact.py "${{ inputs.mode }}"
