@@ -30,6 +30,8 @@ S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_ke
                   aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
 B = "eduorbex-media"
 CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
+if CFG.get("lane") == "drive" and os.environ.get("DRIVE_LANE"):   # 21 Dec owner: job files on Google Drive, not R2 (polling cost)
+    exec(open("drive_s3.py", encoding="utf-8").read()); S3 = LaneS3(S3)
 # owner 5 Dec 13:40 RACE: the same worker cfg is started on GitHub + Kaggle accounts at once. The FIRST host to get here claims it
 # (R2 write that only succeeds if nobody wrote it before) and runs; every other copy exits HERE - before the browser opens, so one
 # Meta account is never logged in twice.
@@ -109,6 +111,7 @@ JS_FU_COUNT = r"""(head)=>{
  const rx=new RegExp(head.trim().split(/\s+/).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'),'g');
  let c=0, m; while((m=rx.exec(raw))!==null){ c++; if(m.index===rx.lastIndex) rx.lastIndex++; } return c;
 }"""
+ACC_FAST = re.sub(r"\D", "", ACCOUNT) in ("24", "25", "26")   # 10 Dec staged roll-out of the fast follow-up sender
 def fu_head(it): return " ".join(it["prompt"].split()[:8])
 def fu_tail(it): return " ".join(it["prompt"].split()[-8:])
 def read_ans(pg, it):
@@ -231,7 +234,7 @@ def close(pg):
 def heartbeat(extra=None):
     hb = {"t": time.time(), "at": time.strftime("%F %T"), "minutes": round((time.time() - T0) / 60, 1), "account": ACCOUNT, "tabs": TABS,
           "open": sum(1 for it in ITEMS.values() if not it.get("finished")), **CNT, "account_stop": STOP["v"], "claiming": claiming()}
-    hb["name"] = CFG.get("name"); hb["fu"] = 1
+    hb["name"] = CFG.get("name"); hb["fu"] = 2 if (CFG.get("fu_fast") or ACC_FAST) else 1
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
@@ -479,6 +482,59 @@ with sync_playwright() as p:
             except Exception as e: set_state(it, "FOLLOWUP FAILED " + type(e).__name__, pg)
             close(pg)
 
+    def send_followups_fast(group):
+        """10 Dec (owner: speed): like send_followups, but every tab is typed first and all are confirmed together."""
+        tabs = []
+        for it in group:
+            pg = None
+            try:
+                pg = ctx.new_page(); pg.set_default_timeout(90000); pg.goto(it["followup"], wait_until="commit", timeout=120000); tabs.append((it, pg))
+            except Exception as e: set_state(it, "FOLLOWUP LOAD FAILED " + type(e).__name__); close(pg)
+        typed = []
+        for it, pg in tabs:
+            if STOP["v"]:
+                close(pg); continue
+            try:
+                pg.wait_for_load_state("domcontentloaded", timeout=120000)
+                if re.search(r"login|checkpoint|two_step|recover", pg.url, re.I): set_state(it, "LOGGED OUT / CHECKPOINT (url)", pg); close(pg); continue
+                ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
+                ed.wait_for(state="visible", timeout=60000)
+                try: before = max(0, pg.evaluate(JS_FU_COUNT, fu_head(it)))
+                except Exception: before = 0
+                ensure_mode(pg, it)
+                ed.click(); pg.keyboard.insert_text(it["prompt"]); time.sleep(1.2)
+                try:
+                    if not pg.evaluate(JS_SEND): pg.keyboard.press("Enter")
+                except Exception: pg.keyboard.press("Enter")
+                typed.append((it, pg, before))
+            except Exception as e: set_state(it, "FOLLOWUP FAILED " + type(e).__name__, pg); close(pg)
+        done_ = []
+        for rnd in range(5):
+            time.sleep(3)
+            left = []
+            for it, pg, before in typed:
+                try: sent = pg.evaluate(JS_FU_COUNT, fu_head(it)) > before
+                except Exception: sent = False
+                if sent:
+                    it["chat"] = it["followup"]; it["sent_t"] = time.time()
+                    R[it["name"]].update({"state": "sent", "followup": 1, "fu_fast": 1, "sent_after_min": round((time.time() - it["claimed_t"]) / 60, 1)})
+                    put(it["out"] + "chat.json", json.dumps({"chat": it["chat"], "account": ACCOUNT}), "application/json"); save_item(it); CNT["sent"] += 1; log(it["name"], "SENT follow-up")
+                    done_.append(pg)
+                else: left.append((it, pg, before))
+            if not left: break
+            if rnd < 4:
+                for it, pg, before in left:   # Enter did not take: press again
+                    try:
+                        if not pg.evaluate(JS_SEND): pg.keyboard.press("Enter")
+                    except Exception:
+                        try: pg.keyboard.press("Enter")
+                        except Exception: pass
+            typed = left
+        else:
+            for it, pg, before in typed: set_state(it, "FOLLOWUP NOT SENT", pg); close(pg)
+        time.sleep(3)
+        for pg in done_: close(pg)
+
     def finish(it, pg, stable, ans):
         r = R[it["name"]]; r["stable"] = stable
         try: full = pg.evaluate(JS_PAGE)
@@ -658,7 +714,7 @@ with sync_playwright() as p:
             send_group(new_[i:i + TABS]); heartbeat({"phase": "sending"})
         for i in range(0, len(fu_), TABS):
             if STOP["v"]: break
-            send_followups(fu_[i:i + TABS]); heartbeat({"phase": "sending follow-ups"})
+            (send_followups_fast if (CFG.get("fu_fast") or ACC_FAST) else send_followups)(fu_[i:i + TABS]); heartbeat({"phase": "sending follow-ups"})
         for it in fresh:
             if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
         return bool(got)
