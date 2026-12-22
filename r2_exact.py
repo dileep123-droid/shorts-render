@@ -15,7 +15,7 @@ S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_ke
                   aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
 B = "eduorbex-media"
 def q(qs, tok=None):
-    p = {"q": qs, "fields": "nextPageToken,files(id,name,size,mimeType)", "pageSize": 1000}
+    p = {"q": qs, "fields": "nextPageToken,files(id,name,size,mimeType,md5Checksum)", "pageSize": 1000}
     if tok: p["pageToken"] = tok
     r = drive_io._api("https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(p)); return r if isinstance(r, dict) else json.load(r)
 def kids(pid):
@@ -25,13 +25,13 @@ def kids(pid):
         if not tok: return out
 pid = "root"
 for part in ["BuBu TV Archive", "R2"]: pid = [f for f in kids(pid) if f["name"] == part and f["mimeType"].endswith("folder")][0]["id"]
-DRV = {}
+DRV = {}; MD5 = {}
 def walk(pid, path):
     for f in kids(pid):
         p = (path + "/" + f["name"]).strip("/")
         if f["mimeType"].endswith("folder"): walk(f["id"], p)
         elif p in DRV: DRV[p] = -1   # duplicate names in Drive -> never treat as an exact copy
-        else: DRV[p] = int(f.get("size", 0) or 0)
+        else: DRV[p] = int(f.get("size", 0) or 0); MD5[p] = f.get("md5Checksum", "")
 walk(pid, ""); print("drive files", len(DRV), flush=True)
 # 22 Dec owner OK ("delete the completed ones, 1000% sure; app must be safe"): ONLY these groups may be deleted, each file only if
 # Drive has the same path + same size. Everything else on R2 is never touched (app, clips, prod1, library, voices, workers, ai_lane...).
@@ -52,6 +52,7 @@ def group(k, lm):
     if k.startswith(DUPS) and lm < cut: return "dup_" + k.split("/")[1]
     if k.startswith(APP_UNUSED) and lm < cut: return "app_unused_" + k.split("/")[0].strip("_")
     return None
+ET = {}
 pg = S3.get_paginator("list_objects_v2"); st = collections.defaultdict(lambda: collections.Counter()); DEL = []
 for pre in ("s2work/orch/base/", "s2work/orch/inc/") + DUPS + APP_UNUSED:
     for page in pg.paginate(Bucket=B, Prefix=pre):
@@ -59,7 +60,7 @@ for pre in ("s2work/orch/base/", "s2work/orch/inc/") + DUPS + APP_UNUSED:
             k, s = o["Key"], o["Size"]; t = group(k, o["LastModified"])
             if t is None: st["kept_" + pre.strip("/").replace("/", "_")]["keep_protected_n"] += 1; st["kept_" + pre.strip("/").replace("/", "_")]["keep_protected_b"] += s; continue
             c = st[t]
-            if s > 0 and DRV.get(k) == s: c["exact_n"] += 1; c["exact_b"] += s; DEL.append(k)
+            if s > 0 and DRV.get(k) == s and MD5.get(k): c["exact_n"] += 1; c["exact_b"] += s; DEL.append(k); ET[k] = o["ETag"].strip('"')
             elif k in DRV: c["size_diff_n"] += 1; c["size_diff_b"] += s
             else: c["copy_n"] += 1; c["copy_b"] += s
 assert all(group(k, datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)) for k in DEL)
@@ -69,7 +70,21 @@ for t in sorted(st, key=lambda t: -sum(v for k, v in st[t].items() if k.endswith
     c = st[t]; print(f"RESULT {t}: exact-on-Drive {c['exact_n']} ({G(c['exact_b'])}) | NOT on Drive {c['copy_n']} ({G(c['copy_b'])}) | size differs {c['size_diff_n']} ({G(c['size_diff_b'])}) | protected/recent {c['keep_protected_n']} ({G(c['keep_protected_b'])})")
 T = lambda f: sum(st[t][f] for t in st)
 print(f"RESULT TOTAL exact {T('exact_n')} ({G(T('exact_b'))}) | not on Drive {T('copy_n')} ({G(T('copy_b'))}) | size differs {T('size_diff_n')} | protected/recent {T('keep_protected_n')} ({G(T('keep_protected_b'))})")
-if MODE == "delete":
+if MODE in ("check", "delete"):
+    import hashlib, concurrent.futures as cf
+    def same(k):
+        if "-" not in ET[k]: return ET[k] == MD5[k], 0
+        h = hashlib.md5(); b = S3.get_object(Bucket=B, Key=k)["Body"]
+        for ch in iter(lambda: b.read(8 << 20), b""): h.update(ch)
+        return h.hexdigest() == MD5[k], 1
+    ok, bad, rd = [], [], 0
+    with cf.ThreadPoolExecutor(12) as ex:
+        for k, (m, r) in zip(DEL, ex.map(same, DEL)):
+            rd += r; (ok if m else bad).append(k)
+    print(f"RESULT content check (MD5): same {len(ok)} | DIFFERENT {len(bad)} (kept) | read in full {rd}", flush=True)
+    if len(bad) > max(5, len(DEL) // 100): print("RESULT STOP: too many content differences - nothing deleted"); sys.exit(1)
+    if MODE == "check": print("RESULT check only - nothing deleted"); sys.exit(0)
+    DEL = ok
     stamp = time.strftime("%Y%m%d_%H%M"); json.dump(DEL, open("/tmp/rec.json", "w"))
     arch = [f for f in kids("root") if f["name"] == "BuBu TV Archive"][0]["id"]
     drive_io.put_file("/tmp/rec.json", arch, f"r2_cleanup_{stamp}.json"); print("RESULT record saved to Drive", len(DEL), flush=True)
