@@ -78,8 +78,11 @@ if MODE in ("check", "delete"):
         for ch in iter(lambda: b.read(8 << 20), b""): h.update(ch)
         return h.hexdigest() == MD5[k], 1
     ok, bad, rd = [], [], 0
+    def same2(k):
+        try: return same(k)
+        except Exception as e: print("RESULT read error", type(e).__name__, str(e)[:80], flush=True); return False, 0
     with cf.ThreadPoolExecutor(12) as ex:
-        for k, (m, r) in zip(DEL, ex.map(same, DEL)):
+        for k, (m, r) in zip(DEL, ex.map(same2, DEL)):
             rd += r; (ok if m else bad).append(k)
     print(f"RESULT content check (MD5): same {len(ok)} | DIFFERENT {len(bad)} (kept) | read in full {rd}", flush=True)
     if len(bad) > max(5, len(DEL) // 100): print("RESULT STOP: too many content differences - nothing deleted"); sys.exit(1)
