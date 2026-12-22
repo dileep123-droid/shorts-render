@@ -7,6 +7,10 @@ import json, os, sys, time, collections, urllib.parse, boto3, datetime
 from botocore.config import Config
 import drive_io
 MODE = sys.argv[1]
+if MODE == "space":
+    import json as _j
+    r = drive_io._api("https://www.googleapis.com/drive/v3/about?fields=storageQuota"); r = r if isinstance(r, dict) else _j.load(r)
+    q = r["storageQuota"]; print("RESULT drive space: limit %.0f GB | used %.0f GB | free %.0f GB" % (int(q.get("limit", 0)) / 1e9, int(q["usage"]) / 1e9, (int(q.get("limit", 0)) - int(q["usage"])) / 1e9)); sys.exit(0)
 S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_key_id=os.environ["CF_R2_ACCESS_KEY_ID"],
                   aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
 B = "eduorbex-media"
