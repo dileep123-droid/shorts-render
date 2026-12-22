@@ -1,0 +1,133 @@
+# 21 Dec 2026 owner: "control the workers through Google Drive" (R2 bill $93 was mostly polling).
+# LaneS3(real_s3) looks like a boto3 S3 client. Keys under s2work/ai_lane/ (inbox, STOP, heartbeats, answers, results) live in ONE
+# Google Drive folder (file name = full key); worker configs (s2work/ai_lane/workers/w<a>_*.json) and everything else stay on R2.
+# Drive login = limited "drive.file" scope (sees only files this app made). Credentials: env DRIVE_LANE (json) or the laptop file.
+# One folder listing per process every LIST_S seconds answers all "does it exist / list prefix" questions, so polling costs ~3 calls/min.
+import os, io, re, json, time, threading
+import datetime as _DTM   # 21 Dec: own name - judge.py does 'from datetime import datetime' in the same namespace
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
+
+LIST_S = float(os.environ.get("LANE_LIST_S", "20"))
+_R2_KEEP = re.compile(r"^s2work/ai_lane/workers/w\d+_")   # worker configs: written once, read once -> stay on R2
+
+
+class _NoKey(Exception):
+    def __init__(self, k):
+        super().__init__("NoSuchKey " + k); self.response = {"Error": {"Code": "NoSuchKey"}}
+
+
+def _creds():
+    j = os.environ.get("DRIVE_LANE")
+    if j:
+        d = json.loads(j)
+    else:
+        D = "C:/Users/goddu/.eduorbex_drive/"
+        t = json.load(open(D + "token.json")); d = dict(t, folder=json.load(open(D + "lane.json"))["folder"])
+    c = Credentials(None, refresh_token=d["refresh_token"], token_uri="https://oauth2.googleapis.com/token",
+                    client_id=d["client_id"], client_secret=d["client_secret"], scopes=["https://www.googleapis.com/auth/drive.file"])
+    return c, d["folder"]
+
+
+class LaneS3:
+    def __init__(self, real):
+        self.real = real; c, self.folder = _creds(); self.c = c
+        self.L = threading.Lock(); self.idx = {}; self.t = 0; self.calls = 0
+        self.tl = threading.local()
+
+    @property
+    def d(self):   # googleapiclient objects are not thread safe: one per thread
+        if not getattr(self.tl, "d", None): self.tl.d = build("drive", "v3", credentials=self.c, cache_discovery=False)
+        return self.tl.d
+
+    def _ex(self, req):
+        for i in range(6):
+            try:
+                self.calls += 1; return req.execute()
+            except Exception as e:
+                s = str(e)
+                if any(x in s for x in ("403", "429", "500", "502", "503", "timed out", "Connection", "SSL")) and i < 5: time.sleep(2 * (i + 1)); continue
+                raise
+
+    def _lane(self, k): return k.startswith("s2work/ai_lane/") and not _R2_KEEP.match(k)
+
+    def _refresh(self, force=False):
+        with self.L:
+            if not force and time.time() - self.t < LIST_S: return
+            new, tok = {}, None
+            while True:
+                r = self._ex(self.d.files().list(q=f"'{self.folder}' in parents and trashed=false", pageSize=1000, pageToken=tok,
+                                                 fields="nextPageToken,files(id,name,modifiedTime,size)"))
+                for f in r.get("files", []):
+                    o = new.get(f["name"])
+                    if not o or f["modifiedTime"] > o["modifiedTime"]: new[f["name"]] = f
+                tok = r.get("nextPageToken")
+                if not tok: break
+            self.idx = new; self.t = time.time()
+
+    def _find(self, k):
+        self._refresh()
+        f = self.idx.get(k)
+        return f
+
+    # ---- boto3-like API ----
+    def get_object(self, Bucket, Key, **kw):
+        if not self._lane(Key): return self.real.get_object(Bucket=Bucket, Key=Key, **kw)
+        f = self._find(Key)
+        if not f: raise _NoKey(Key)
+        buf = io.BytesIO(); dl = MediaIoBaseDownload(buf, self.d.files().get_media(fileId=f["id"]))
+        try:
+            done = False
+            while not done: _, done = dl.next_chunk()
+        except Exception as e:
+            if "404" in str(e):
+                with self.L: self.idx.pop(Key, None)
+                raise _NoKey(Key)
+            raise
+        self.calls += 1; b = buf.getvalue()
+        return {"Body": io.BytesIO(b), "ContentLength": len(b), "LastModified": _dt(f["modifiedTime"])}
+
+    def head_object(self, Bucket, Key, **kw):
+        if not self._lane(Key): return self.real.head_object(Bucket=Bucket, Key=Key, **kw)
+        f = self._find(Key)
+        if not f: raise _NoKey(Key)
+        return {"ContentLength": int(f.get("size") or 0), "LastModified": _dt(f["modifiedTime"])}
+
+    def put_object(self, Bucket, Key, Body=b"", ContentType="application/octet-stream", IfNoneMatch=None, **kw):
+        if not self._lane(Key): return self.real.put_object(Bucket=Bucket, Key=Key, Body=Body, ContentType=ContentType, **({"IfNoneMatch": IfNoneMatch} if IfNoneMatch else {}), **kw)
+        b = Body if isinstance(Body, bytes) else (Body.read() if hasattr(Body, "read") else str(Body).encode())
+        f = self._find(Key)
+        if f and IfNoneMatch == "*": raise Exception("PreconditionFailed 412 " + Key)
+        m = MediaIoBaseUpload(io.BytesIO(b), mimetype=ContentType or "application/octet-stream", resumable=len(b) > 5_000_000)
+        if f:
+            r = self._ex(self.d.files().update(fileId=f["id"], media_body=m, fields="id,name,modifiedTime,size"))
+        else:
+            r = self._ex(self.d.files().create(body={"name": Key, "parents": [self.folder]}, media_body=m, fields="id,name,modifiedTime,size"))
+        with self.L: self.idx[Key] = r
+        return {}
+
+    def delete_object(self, Bucket, Key, **kw):
+        if not self._lane(Key): return self.real.delete_object(Bucket=Bucket, Key=Key, **kw)
+        f = self._find(Key)
+        if not f: return {}
+        try: self._ex(self.d.files().delete(fileId=f["id"]))
+        except Exception as e:
+            if "404" not in str(e): raise
+        with self.L: self.idx.pop(Key, None)
+        return {}
+
+    def list_objects_v2(self, Bucket, Prefix="", MaxKeys=1000, **kw):
+        if not self._lane(Prefix):
+            return self.real.list_objects_v2(Bucket=Bucket, Prefix=Prefix, MaxKeys=MaxKeys, **kw)
+        self._refresh()
+        ks = sorted(k for k in self.idx if k.startswith(Prefix))[:MaxKeys]
+        c = [{"Key": k, "LastModified": _dt(self.idx[k]["modifiedTime"]), "Size": int(self.idx[k].get("size") or 0)} for k in ks]
+        return {"Contents": c, "KeyCount": len(c)} if c else {"KeyCount": 0}
+
+    def generate_presigned_url(self, *a, **kw): return self.real.generate_presigned_url(*a, **kw)
+
+    def __getattr__(self, n): return getattr(self.real, n)
+
+
+def _dt(s): return _DTM.datetime.fromisoformat(s.replace("Z", "+00:00"))
