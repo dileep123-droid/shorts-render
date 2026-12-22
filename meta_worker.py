@@ -646,7 +646,7 @@ with sync_playwright() as p:
             try: ans = read_ans(pg, it); busy = pg.evaluate(JS_BUSY)
             except Exception: ans, busy = "", True
             a0, b0 = first[it["name"]]; n, prev = len(ans), it.get("prev_len", -1)
-            stable = (n > 200 or fu_done(it, ans)) and n == len(a0) and not busy and not b0   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
+            stable = (n > 200 or fu_done(it, ans) or ("\U0001F4CE" in ans and n >= 10)) and n == len(a0) and not busy and not b0   # 22 Dec: a voice reply = file chip + a few words (<200 chars) was never 'stable' -> waited max_min (15-90 min)   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
             sd = "" if stable or n > 1200 else short_done(pg, it, busy or b0)
             if sd:
                 if it.get("sd") == sd: ans = sd; n = len(sd); stable = True; it["short_done"] = True   # the same text in two looks
