@@ -40,6 +40,7 @@ KEEP_INC = {str(x).split("/")[-1] for x in (ch.get("incs") or [])}
 print("latest boss snapshot kept:", LATEST, "| incs kept:", len(KEEP_INC), flush=True)
 cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
 APP_UNUSED = ("_img_backup/", "covers/_png_backup/", "_samples/", "reels_sample/", "voice_demo/", "debug-builds/", "instrumentals_preview/", "csat_samples/")
+if MODE == "delete": APP_UNUSED = ()   # 22 Dec: app folders are never deleted in this run (their Drive copy is not finished)
 DUPS = ("s2work/cinekit/", "s2work/backups/", "s2work/longform/", "s2work/shorts_cut/", "s2work/shorts1/")
 NEVER = ("s2work/shorts1/sfx/", "s2work/shorts1/gh_prod/", "s2work/shorts1/out/")
 def group(k, lm):
