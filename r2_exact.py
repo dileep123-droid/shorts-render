@@ -33,20 +33,37 @@ def walk(pid, path):
         elif p in DRV: DRV[p] = -1   # duplicate names in Drive -> never treat as an exact copy
         else: DRV[p] = int(f.get("size", 0) or 0)
 walk(pid, ""); print("drive files", len(DRV), flush=True)
-PROT = ("s2work/shorts1/sfx/", "s2work/shorts1/gh_prod/", "s2work/rvc2/", "s2work/meta_tunnel/", "_transfer/", "s2work/ai_lane/")
+# 22 Dec owner OK ("delete the completed ones, 1000% sure; app must be safe"): ONLY these groups may be deleted, each file only if
+# Drive has the same path + same size. Everything else on R2 is never touched (app, clips, prod1, library, voices, workers, ai_lane...).
+ch = json.loads(S3.get_object(Bucket=B, Key="s2work/orch/chain.json")["Body"].read()); LATEST = ch["base"]
+KEEP_INC = {str(x).split("/")[-1] for x in (ch.get("incs") or [])}
+print("latest boss snapshot kept:", LATEST, "| incs kept:", len(KEEP_INC), flush=True)
 cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
-tops = sorted({k.split("/")[1] for k in DRV if k.startswith("s2work/")} | set(os.environ.get("EXTRA_TOPS", "").split(",")) - {""})
+APP_UNUSED = ("_img_backup/", "covers/_png_backup/", "_samples/", "reels_sample/", "voice_demo/", "debug-builds/", "instrumentals_preview/", "csat_samples/")
+DUPS = ("s2work/cinekit/", "s2work/backups/", "s2work/longform/", "s2work/shorts_cut/", "s2work/shorts1/")
+NEVER = ("s2work/shorts1/sfx/", "s2work/shorts1/gh_prod/", "s2work/shorts1/out/")
+def group(k, lm):
+    if k.startswith("s2work/orch/base/"):
+        stamp = k.split("/")[3]
+        return None if stamp >= LATEST else "boss_old_snapshots"
+    if k.startswith("s2work/orch/inc/"):
+        return None if k.split("/")[3] in KEEP_INC else "boss_old_savepoints"
+    if k.startswith(NEVER): return None
+    if k.startswith(DUPS) and lm < cut: return "dup_" + k.split("/")[1]
+    if k.startswith(APP_UNUSED) and lm < cut: return "app_unused_" + k.split("/")[0].strip("_")
+    return None
 pg = S3.get_paginator("list_objects_v2"); st = collections.defaultdict(lambda: collections.Counter()); DEL = []
-top_r2 = [p["Prefix"].split("/")[1] for p in S3.list_objects_v2(Bucket=B, Prefix="s2work/", Delimiter="/").get("CommonPrefixes", [])]
-for t in top_r2:
-    if t == "ai_lane": continue
-    for page in pg.paginate(Bucket=B, Prefix=f"s2work/{t}/"):
+for pre in ("s2work/orch/base/", "s2work/orch/inc/") + DUPS + APP_UNUSED:
+    for page in pg.paginate(Bucket=B, Prefix=pre):
         for o in page.get("Contents", []):
-            k, s = o["Key"], o["Size"]; c = st[t]
-            if k.startswith(PROT) or o["LastModified"] > cut: c["keep_protected_n"] += 1; c["keep_protected_b"] += s
-            elif DRV.get(k) == s: c["exact_n"] += 1; c["exact_b"] += s; DEL.append(k)
+            k, s = o["Key"], o["Size"]; t = group(k, o["LastModified"])
+            if t is None: st["kept_" + pre.strip("/").replace("/", "_")]["keep_protected_n"] += 1; st["kept_" + pre.strip("/").replace("/", "_")]["keep_protected_b"] += s; continue
+            c = st[t]
+            if s > 0 and DRV.get(k) == s: c["exact_n"] += 1; c["exact_b"] += s; DEL.append(k)
             elif k in DRV: c["size_diff_n"] += 1; c["size_diff_b"] += s
             else: c["copy_n"] += 1; c["copy_b"] += s
+assert all(group(k, datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)) for k in DEL)
+assert not any(k.startswith("s2work/orch/base/" + LATEST) for k in DEL) and not any(k.startswith(NEVER) for k in DEL)
 G = lambda b: f"{b / 1e9:.1f} GB"
 for t in sorted(st, key=lambda t: -sum(v for k, v in st[t].items() if k.endswith("_b"))):
     c = st[t]; print(f"RESULT {t}: exact-on-Drive {c['exact_n']} ({G(c['exact_b'])}) | NOT on Drive {c['copy_n']} ({G(c['copy_b'])}) | size differs {c['size_diff_n']} ({G(c['size_diff_b'])}) | protected/recent {c['keep_protected_n']} ({G(c['keep_protected_b'])})")
