@@ -9,7 +9,7 @@ run-name: meta-worker ${{ inputs.job }}
 on:
   workflow_dispatch:
     inputs:
-      job: { description: 'R2 key of the worker config json', required: true }
+      job: { description: 'name of the worker settings file on Drive', required: true }
 
 permissions:
   contents: read
@@ -20,13 +20,10 @@ jobs:
     timeout-minutes: 330
     env:
       PUBLIC_LOG: "1"
-      CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
-      CF_R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
-      CF_R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
       DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install -q playwright==1.48.0 boto3 google-api-python-client google-auth > /dev/null && python -m playwright install --with-deps chromium > /dev/null 2>&1
+      - run: pip install -q playwright==1.48.0 google-api-python-client google-auth > /dev/null && python -m playwright install --with-deps chromium > /dev/null 2>&1
       - run: python meta_worker.py "${{ inputs.job }}"
