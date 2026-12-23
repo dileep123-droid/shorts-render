@@ -14,7 +14,6 @@ import json, os, re, sys, time, random
 # Without PUBLIC_LOG the log is exactly as before.
 PUBLIC = os.environ.get("PUBLIC_LOG") == "1"
 if PUBLIC: sys.excepthook = lambda t_, v_, tb_: print("worker error", t_.__name__, flush=True)
-import boto3
 
 def short_ok(prompt, ans):   # 7 Dec 2026 owner: a short reply is a REAL answer when the prompt asked for a few KEY lines (1-line translation fixes were thrown away as "no answer")
     try:
@@ -25,13 +24,9 @@ def short_ok(prompt, ans):   # 7 Dec 2026 owner: a short reply is a REAL answer 
         return all(re.search(r"^\s*" + k + r"\s*:", a, re.M) for k in keys)
     except Exception: return False
 
-from botocore.config import Config
-S3 = boto3.client("s3", endpoint_url=os.environ["CF_R2_ENDPOINT"], aws_access_key_id=os.environ["CF_R2_ACCESS_KEY_ID"],
-                  aws_secret_access_key=os.environ["CF_R2_SECRET_ACCESS_KEY"], region_name="auto", config=Config(signature_version="s3v4"))
-B = "eduorbex-media"
-CFG = json.loads(S3.get_object(Bucket=B, Key=sys.argv[1])["Body"].read())
-if CFG.get("lane") == "drive" and os.environ.get("DRIVE_LANE"):   # 21 Dec owner: job files on Google Drive, not R2 (polling cost)
-    exec(open("drive_s3.py", encoding="utf-8").read()); S3 = LaneS3(S3)
+# 23 Dec 2026 owner: R2 is never used. Config, login and all job files come from Google Drive only.
+exec(open("drive_only.py", encoding="utf-8").read()); B = "drive"
+CFG = json.loads(boot_get(sys.argv[1])); S3 = LaneS3(None, CFG.get("folder")); CFG["race"] = False
 # owner 5 Dec 13:40 RACE: the same worker cfg is started on GitHub + Kaggle accounts at once. The FIRST host to get here claims it
 # (R2 write that only succeeds if nobody wrote it before) and runs; every other copy exits HERE - before the browser opens, so one
 # Meta account is never logged in twice.
