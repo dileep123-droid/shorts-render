@@ -130,6 +130,8 @@ class LaneS3:
         if not self._lane(Key): return self.real.get_object(Bucket=Bucket, Key=Key, **kw)
         f = self._find(Key)
         if not f: raise _NoKey(Key)
+        memo26 = self.__dict__.setdefault("memo26", {}); mk_ = (f["id"], f["modifiedTime"])   # 26 Dec: 480 waiting chats read the same status file every 15 s; an unchanged file is not downloaded again
+        if memo26.get(Key, (0,))[0] == mk_: b = memo26[Key][1]; return {"Body": io.BytesIO(b), "ContentLength": len(b), "LastModified": _dt(f["modifiedTime"])}
         for i in range(9):   # 22 Dec: reads had no retry at all
             buf = io.BytesIO(); dl = MediaIoBaseDownload(buf, self.d.files().get_media(fileId=f["id"]))
             try:
@@ -143,6 +145,9 @@ class LaneS3:
                 if self._temp(e) and i < 8: self._reset(); drvwait26_(i, e); continue
                 raise
         self.calls += 1; b = buf.getvalue()
+        if len(b) < 60000:
+            if len(memo26) > 6000: memo26.clear()
+            memo26[Key] = (mk_, b)
         return {"Body": io.BytesIO(b), "ContentLength": len(b), "LastModified": _dt(f["modifiedTime"])}
 
     def head_object(self, Bucket, Key, **kw):
@@ -179,7 +184,7 @@ class LaneS3:
         if not self._lane(Prefix):
             return self.real.list_objects_v2(Bucket=Bucket, Prefix=Prefix, MaxKeys=MaxKeys, **kw)
         self._prefix(Prefix)
-        ks = sorted(k for k in self.idx if k.startswith(Prefix))[:MaxKeys]
+        ks = sorted(k for k in list(self.idx) if k.startswith(Prefix))[:MaxKeys]
         c = [{"Key": k, "LastModified": _dt(self.idx[k]["modifiedTime"]), "Size": int(self.idx[k].get("size") or 0)} for k in ks]
         return {"Contents": c, "KeyCount": len(c)} if c else {"KeyCount": 0}
 
