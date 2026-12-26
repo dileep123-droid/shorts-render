@@ -10,7 +10,19 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
 
 LIST_S = float(os.environ.get("LANE_LIST_S", "20"))
+RECENT_H = float(os.environ.get("LANE_RECENT_H", "0.5"))   # 0 = the whole folder is listed
 _R2_KEEP = re.compile(r"^s2work/ai_lane/workers/w\d+_")   # worker configs: written once, read once -> stay on R2
+
+
+DRVWHY26_ = {}
+def drvwait26_(i, e):   # 26 Dec: Google's advice for 403/429: 2^n seconds plus a random part, at most 32; the reason is printed once a minute
+    import random
+    s = str(e)
+    if "403" in s or "429" in s:
+        r = (re.findall(r"'reason': '(\w+)'", s + str(getattr(e, "error_details", ""))) or [s[-160:]])[0]; DRVWHY26_[r] = DRVWHY26_.get(r, 0) + 1
+        if time.time() - DRVWHY26_.get("t", 0) > 60: DRVWHY26_["t"] = time.time(); print(time.strftime("%H:%M:%S"), "DRIVE SLOW DOWN", {k: v for k, v in DRVWHY26_.items() if k != "t"}, flush=True)
+        time.sleep(min(2 ** i, 32) + random.random() * 4)
+    else: time.sleep(min(2 * (i + 1), 12) + random.random())
 
 
 class _NoKey(Exception):
@@ -58,45 +70,67 @@ class LaneS3:
         return isinstance(e, OSError) or type(e).__name__ in ("IncompleteRead", "BadStatusLine", "RemoteDisconnected", "CannotSendRequest", "ResponseNotReady", "ServerNotFoundError", "TransportError") or any(x in s for x in ("403", "429", "500", "502", "503", "timed out", "Connection", "SSL", "10054", "forcibly closed"))
 
     def _ex(self, req):
-        for i in range(6):
+        for i in range(9):
             try:
                 self.calls += 1; return req.execute()
             except Exception as e:
-                if self._temp(e) and i < 5: self._reset(getattr(req, "http", None)); time.sleep(2 * (i + 1)); continue
+                if self._temp(e) and i < 8: self._reset(getattr(req, "http", None)); drvwait26_(i, e); continue
                 raise
 
     def _lane(self, k): return True   # 23 Dec owner: R2 is never used, everything is on Drive
 
-    def _refresh(self, force=False):   # 23 Dec: full listing once an hour, otherwise only files changed since the last look
+    def _pages(self, q, new, tok=None, part=None):
+        while True:
+            r = self._ex(self.d.files().list(q=q, pageSize=1000, pageToken=tok, fields="nextPageToken,files(id,name,modifiedTime,size)"))
+            for f in r.get("files", []):
+                if f["id"] in self.dead: continue
+                o = new.get(f["name"])
+                if not o or f["modifiedTime"] > o["modifiedTime"]: new[f["name"]] = f
+            tok = r.get("nextPageToken")
+            if part is not None: part["tok"] = tok
+            if not tok: return new
+
+    def _refresh(self, force=False):   # 26 Dec: whole-folder listings cost 10,000-21,000 of the 325,000 points a minute -> shared list, recent files only, and never again from page 1
         with self.L:
             if not force and time.time() - self.t < LIST_S: return
-            now = time.time(); full = force or not self.t or now - getattr(self, "tf", 0) > 3600
-            q = f"'{self.folder}' in parents and trashed=false"
-            if not full: q += " and modifiedTime > '" + time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.t - 90)) + "'"
-            new, tok = {}, None
-            while True:
-                r = self._ex(self.d.files().list(q=q, pageSize=1000, pageToken=tok, fields="nextPageToken,files(id,name,modifiedTime,size)"))
-                for f in r.get("files", []):
-                    if f["id"] in self.dead: continue
-                    o = new.get(f["name"])
-                    if not o or f["modifiedTime"] > o["modifiedTime"]: new[f["name"]] = f
-                tok = r.get("nextPageToken")
-                if not tok: break
-            if full: self.idx = new; self.tf = now
-            else: self.idx.update(new)
-            self.t = now
+            now = time.time(); q = f"'{self.folder}' in parents and trashed=false"; first = not self.t or force
+            g = time.gmtime; since = lambda t: " and modifiedTime > '" + time.strftime("%Y-%m-%dT%H:%M:%S", g(t)) + "'"
+            fn = os.path.join(os.environ.get("LANE_IDX") or "-", "idx_" + self.folder + ".json")
+            if first and os.path.exists(fn) and time.time() - os.path.getmtime(fn) < 6 * 3600:   # the boss listed the folder once for all its programs
+                j = json.load(open(fn, encoding="utf-8")); j["idx"].update(self.idx); self.idx = j["idx"]; self.t = j["t"]; self.tf = now; first = False
+            if first and RECENT_H: self.idx.update(self._pages(q + since(now - RECENT_H * 3600), {})); self.t = self.tf = now; return
+            if first or (not RECENT_H and now - getattr(self, "tf", 0) > 6 * 3600):
+                p = getattr(self, "part", None)
+                if not p or now - p["t"] > 900: p = self.part = {"t": now, "new": {}, "tok": None}
+                self._pages(q, p["new"], p["tok"], p); self.part = None; self.idx = p["new"]; self.t = p["t"]; self.tf = now; return
+            self.idx.update(self._pages(q + since(self.t - 90), {})); self.t = now
 
-    def _find(self, k):
+    def _find(self, k, old=True):
         self._refresh()
         f = self.idx.get(k)
+        if not f and RECENT_H and old:   # an older file: asked by its name, once
+            a = self.__dict__.setdefault("asked", set())
+            if k not in a:
+                n = self._pages(f"'{self.folder}' in parents and trashed=false and name='" + k.replace("\\", "\\\\").replace("'", "\\'") + "'", {}); a.add(k)
+                f = n.get(k)
+                if f: self.idx.setdefault(k, f)
         return f
+
+    def _prefix(self, p):
+        self._refresh()
+        if RECENT_H and p:
+            a = self.__dict__.setdefault("askedp", set())
+            if p not in a:
+                n = self._pages(f"'{self.folder}' in parents and trashed=false and name contains '" + p.replace("'", "\\'") + "'", {}); a.add(p)
+                for k, f in n.items():
+                    if k.startswith(p): self.idx.setdefault(k, f)
 
     # ---- boto3-like API ----
     def get_object(self, Bucket, Key, **kw):
         if not self._lane(Key): return self.real.get_object(Bucket=Bucket, Key=Key, **kw)
         f = self._find(Key)
         if not f: raise _NoKey(Key)
-        for i in range(6):   # 22 Dec: reads had no retry at all
+        for i in range(9):   # 22 Dec: reads had no retry at all
             buf = io.BytesIO(); dl = MediaIoBaseDownload(buf, self.d.files().get_media(fileId=f["id"]))
             try:
                 done = False
@@ -106,7 +140,7 @@ class LaneS3:
                 if "404" in str(e):
                     with self.L: self.idx.pop(Key, None)
                     raise _NoKey(Key)
-                if self._temp(e) and i < 5: self._reset(); time.sleep(2 * (i + 1)); continue
+                if self._temp(e) and i < 8: self._reset(); drvwait26_(i, e); continue
                 raise
         self.calls += 1; b = buf.getvalue()
         return {"Body": io.BytesIO(b), "ContentLength": len(b), "LastModified": _dt(f["modifiedTime"])}
@@ -120,7 +154,7 @@ class LaneS3:
     def put_object(self, Bucket, Key, Body=b"", ContentType="application/octet-stream", IfNoneMatch=None, **kw):
         if not self._lane(Key): return self.real.put_object(Bucket=Bucket, Key=Key, Body=Body, ContentType=ContentType, **({"IfNoneMatch": IfNoneMatch} if IfNoneMatch else {}), **kw)
         b = Body if isinstance(Body, bytes) else (Body.read() if hasattr(Body, "read") else str(Body).encode())
-        f = self._find(Key)
+        f = self._find(Key, IfNoneMatch == "*")
         if f and IfNoneMatch == "*": raise Exception("PreconditionFailed 412 " + Key)
         m = MediaIoBaseUpload(io.BytesIO(b), mimetype=ContentType or "application/octet-stream", resumable=len(b) > 5_000_000)
         if f:
@@ -144,7 +178,7 @@ class LaneS3:
     def list_objects_v2(self, Bucket, Prefix="", MaxKeys=1000, **kw):
         if not self._lane(Prefix):
             return self.real.list_objects_v2(Bucket=Bucket, Prefix=Prefix, MaxKeys=MaxKeys, **kw)
-        self._refresh()
+        self._prefix(Prefix)
         ks = sorted(k for k in self.idx if k.startswith(Prefix))[:MaxKeys]
         c = [{"Key": k, "LastModified": _dt(self.idx[k]["modifiedTime"]), "Size": int(self.idx[k].get("size") or 0)} for k in ks]
         return {"Contents": c, "KeyCount": len(c)} if c else {"KeyCount": 0}
