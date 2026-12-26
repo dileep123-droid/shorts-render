@@ -87,13 +87,16 @@ JS_ANSWER = """(snip)=>{
 # In a long chat JS_ANSWER (largest block without the prompt) returns an older answer, and long prompts are collapsed behind
 # "Expand message". So: take the text AFTER the LAST occurrence of this prompt's first words; if the prompt's last words are
 # visible, start after them.
-JS_AFTER = r"""([head, tail])=>{
+JS_AFTER = r"""([head, tail, plen])=>{
  const root=document.querySelector('main')||document.body; const raw=root.innerText||'';
  const rx=s=>new RegExp(s.trim().split(/\s+/).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'),'g');
  let m, last=null; const rh=rx(head); while((m=rh.exec(raw))!==null){ last=m; if(m.index===rh.lastIndex) rh.lastIndex++; }
  if(!last) return '';
  let seg=raw.slice(last.index+last[0].length);
- let lt=null; const rt=rx(tail); while((m=rt.exec(seg))!==null){ lt=m; if(m.index===rt.lastIndex) rt.lastIndex++; }
+ // 26 Dec: an answer that repeats the prompt's last words was cut down to 'DONE' -> take the FIRST match at the prompt's real end
+ const nl=s=>s.replace(/\s+/g,'').length;
+ let lt=null, hit=false; const rt=rx(tail); while((m=rt.exec(seg))!==null){ lt=m; if(plen && nl(seg.slice(0,m.index+m[0].length))>=plen*0.97){ hit=true; break; } if(m.index===rt.lastIndex) rt.lastIndex++; }
+ if(plen && !hit && seg.slice(0,600).includes('Expand message')) lt=null;
  if(lt) seg=seg.slice(lt.index+lt[0].length);
  else { const i=seg.indexOf('Expand message'); if(i>=0 && i<600) seg=seg.slice(i+14); }
  return seg.replace(/\n\s*(Ask Meta AI|Ask anything)[^\n]*[\s\S]*$/,'').trim();
@@ -109,12 +112,13 @@ JS_FU_COUNT = r"""(head)=>{
 ACC_FAST = re.sub(r"\D", "", ACCOUNT) in ("24", "25", "26")   # 10 Dec staged roll-out of the fast follow-up sender
 def fu_head(it): return " ".join(it["prompt"].split()[:8])
 def fu_tail(it): return " ".join(it["prompt"].split()[-8:])
+def fu_len(it): return max(0, len("".join(it["prompt"].split())) - len("".join(it["prompt"].split()[:8])))
 def read_ans(pg, it):
-    if it.get("followup"): return pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it)])
+    if it.get("followup"): return pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)])
     return pg.evaluate(JS_ANSWER, snip(it))
 def short_done(pg, it, busy):   # 17 Dec: a short complete answer ("NOTHING / DONE", one corrected line) was held until max_min, or the chat title was saved instead of it
     if busy or it.get("need") != "DONE" or it.get("kind") == "clip": return ""
-    try: t = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it)]) or "").strip()
+    try: t = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)]) or "").strip()
     except Exception: return ""
     return t if 4 <= len(t) <= 1200 and re.search(r"(?:^|\n)[\s*_#]*DONE[\s*_.!]*$", t) and fu_tail(it) not in " ".join(t.split()) else ""
 def fu_done(it, ans): return bool(it.get("followup") and it.get("need") and it["need"] in (ans or "")[-600:])
@@ -544,7 +548,7 @@ with sync_playwright() as p:
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
-        if len(ans) < 300 and not it.get("short_done") and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
+        if len(ans) < 300 and "\U0001F4CE" not in ans and not it.get("short_done") and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
             # look for limit words OUTSIDE our own prompt text (27 Nov 18:25: the prompt itself contains "limit" / "log in" -> false account stops)
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
