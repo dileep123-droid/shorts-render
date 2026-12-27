@@ -549,7 +549,7 @@ with sync_playwright() as p:
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
-        if len(ans) < 300 and "\U0001F4CE" not in ans and not it.get("short_done") and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
+        if len(ans) < 300 and "\U0001F4CE" not in ans and not it.get("short_done") and not (stable and it.get("need") == "DONE" and re.search(r"DONE[\s.!*_]*$", ans)) and not short_ok(it.get("prompt", ""), ans) and not fu_done(it, ans):
             # look for limit words OUTSIDE our own prompt text (27 Nov 18:25: the prompt itself contains "limit" / "log in" -> false account stops)
             page = (full or "").lower()
             for chunk in re.split(r"\n\s*\n", it["prompt"].lower()):
