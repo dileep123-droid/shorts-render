@@ -49,7 +49,7 @@ ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
 # 28 Dec 10:20 "two hands": one browser did everything one after another (send, then look, then send), about 23 s for each answer. On the accounts in HANDS a second process of the SAME worker runs beside it:
 # each takes its own half of the inbox (by name) with HALF of the tabs, so the account never has more than 20 tabs open. Hand 0 writes the heartbeat for both.
 import zlib, subprocess
-HANDS = re.sub(r"\D", "", ACCOUNT) not in ("4", "11", "16", "28", "33", "38");   # 28 Dec 10:36: two browsers gave 5-6 answers a minute, one gave 3.1 -> everyone except the six timed ones (still being compared)
+HANDS = True;   # 28 Dec 10:36: two browsers gave 5-6 answers a minute, one gave 3.1 -> everyone except the six timed ones (still being compared)
 HAND = int(os.environ.get("HAND", "0")); KID = None; HF = "/tmp/hand1.json"; HE = "/tmp/hands_end"
 if HANDS:
     TABS = max(1, TABS // 2)
@@ -62,7 +62,7 @@ QUICK = bool(CFG.get("quick"))   # 27 Dec: shorter waits while sending, 4 accoun
 FAST = CFG.get("fast", True)   # 2 Dec 06:40: Meta 8 test = 52 done vs 24 on Meta 9 (same 10 tabs), 0 failures -> all accounts
 # 28 Dec 10:45 owner: come back when the answer can really be there (short questions early, long ones later) and fill the gap with new questions. TIMED accounts also save their files in the background:
 # every answer means 4-5 small files on Drive, about 1 s each, and the browser stood still meanwhile. One writer, in order, with its own connection.
-TIMED = re.sub(r"\D", "", ACCOUNT) in ("4", "11", "16", "28", "33", "38"); PT = {"send": 0.0, "look": 0.0, "idle": 0.0, "looks": 0, "nudges": 0}
+TIMED = False; PT = {"send": 0.0, "look": 0.0, "idle": 0.0, "looks": 0, "nudges": 0}
 import queue, threading
 WQ = queue.Queue()
 def _writer():
@@ -270,7 +270,7 @@ def heartbeat(extra=None):
     hb["name"] = CFG.get("name"); hb["fu"] = 2 if (CFG.get("fu_fast") or ACC_FAST) else 1
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
-    hb["pt"] = {k_: round(v_) for k_, v_ in PT.items()}; hb["timed"] = TIMED; hb["wq"] = WQ.qsize()
+    hb["pt"] = {k_: round(v_) for k_, v_ in PT.items()}; hb["timed"] = TIMED; hb["late"] = LATE; hb["wq"] = WQ.qsize()
     if HANDS and HAND == 1:
         json.dump(hb, open(HF + "t", "w")); os.replace(HF + "t", HF); return
     h1 = hand1()
@@ -284,8 +284,11 @@ def heartbeat(extra=None):
 CALM = False   # 28 Dec 09:30: coming back after about 5 minutes gave 2.4 to 2.8 answers a minute, coming back after 1 minute 3.0 (same 13 minutes, 37 workers)
 QUICK = QUICK or re.sub(r"\D", "", ACCOUNT) in ("1", "2", "7", "10", "22", "23", "27", "30")   # 28 Dec 08:35: eight more with both
 FIRST = {"le1": 165, "lj1": 165, "ct1": 200, "st4": 220, "ho2": 180, "le2": 200, "lj2": 260, "ch1": 300, "la1": 330, "la2": 360, "la3": 400, "fi2": 330, "sa1": 300, "sa2": 340, "sa3": 340, "sc1": 400, "sc2": 380, "sc3": 440}   # a little before the fastest answers of 3700 measured ones
+LATE = int(re.sub(r"\D", "", ACCOUNT) or 0) % 2 == 1   # 28 Dec 18:50: long questions (whole film to read) never answered before 4.2 min and ALL of 80 got the reminder at 3 min, so the looks at 1 and 2 min found nothing. Odd accounts: first look at 3 min (reminder at once), next look 1 min later. Even accounts as before, to compare
+def is_long(it): return bool(re.match(r"(la|lb|fi|ch|sc|sa)\d", it["name"]))
 def first_look(it):
     if TIMED: return 60 if it.get("nudged") else FIRST.get(it["name"][:3], 200)
+    if LATE and is_long(it) and not it.get("nudged"): return 182
     return first_look_(it)
 def first_look_(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
 def nudge_at(it): return FIRST.get(it["name"][:3], 200) if TIMED else 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
@@ -731,7 +734,7 @@ with sync_playwright() as p:
                 if sd2: ans = sd2; stable = True; it["short_done"] = True
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 45 if TIMED else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 60 if LATE and is_long(it) and time.time() - (it.get("nudged") or 0) < 40 else 45 if TIMED else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
