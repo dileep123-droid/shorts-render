@@ -49,7 +49,8 @@ ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
 # 28 Dec 10:20 "two hands": one browser did everything one after another (send, then look, then send), about 23 s for each answer. On the accounts in HANDS a second process of the SAME worker runs beside it:
 # each takes its own half of the inbox (by name) with HALF of the tabs, so the account never has more than 20 tabs open. Hand 0 writes the heartbeat for both.
 import zlib, subprocess
-HANDS = re.sub(r"\D", "", ACCOUNT) in ("5", "12", "25", "36"); HAND = int(os.environ.get("HAND", "0")); KID = None; HF = "/tmp/hand1.json"; HE = "/tmp/hands_end"
+HANDS = re.sub(r"\D", "", ACCOUNT) not in ("4", "11", "16", "28", "33", "38");   # 28 Dec 10:36: two browsers gave 5-6 answers a minute, one gave 3.1 -> everyone except the six timed ones (still being compared)
+HAND = int(os.environ.get("HAND", "0")); KID = None; HF = "/tmp/hand1.json"; HE = "/tmp/hands_end"
 if HANDS:
     TABS = max(1, TABS // 2)
     if HAND == 0: KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"})
