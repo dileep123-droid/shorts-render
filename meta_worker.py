@@ -117,11 +117,16 @@ def fu_len(it): return max(0, len("".join(it["prompt"].split())) - len("".join(i
 def read_ans(pg, it):
     if it.get("followup"): return pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)])
     return pg.evaluate(JS_ANSWER, snip(it))
+NUDGE_RX = r"(?m)^\s*(?:Could you please reply|Hello, are you there\? Could you please reply to my previous message now\?[^\n]*)\s*$"
+def whole_piece(t, tail):   # 28 Dec: "FAULT | NONE / FLOW | 9 / DONE" was a complete answer, but our own "Could you please reply" buried it under "Yes, I'm here" and it was thrown away. Look between our own pushes and take the first complete piece
+    for g in re.split(NUDGE_RX, t or ""):
+        g = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", g).strip(); g = re.sub(r"(\n\s*Today)+\s*$", "", g).strip()
+        if 4 <= len(g) <= 1200 and re.search(r"(?:^|\n)[\s*_#]*DONE[\s*_.!]*$", g) and tail not in " ".join(g.split()): return g
+    return ""
 def short_done(pg, it, busy):   # 17 Dec: a short complete answer ("NOTHING / DONE", one corrected line) was held until max_min, or the chat title was saved instead of it
     if busy or it.get("need") != "DONE" or it.get("kind") == "clip": return ""
-    try: t = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)]) or "").strip()
+    try: return whole_piece(pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)]), fu_tail(it))
     except Exception: return ""
-    return t if 4 <= len(t) <= 1200 and re.search(r"(?:^|\n)[\s*_#]*DONE[\s*_.!]*$", t) and fu_tail(it) not in " ".join(t.split()) else ""
 def fu_done(it, ans): return bool(it.get("followup") and it.get("need") and it["need"] in (ans or "")[-600:])
 JS_BUSY = """()=>[...document.querySelectorAll('button,[role=button]')].some(b=>/^(stop|stop generating|stop responding)$/i.test((b.getAttribute('aria-label')||b.innerText||'').trim()))"""
 JS_MORE = """()=>{let n=0; for (const b of document.querySelectorAll('main button, main [role=button]')) {
@@ -662,7 +667,7 @@ with sync_playwright() as p:
             if stable and it.get("need") and it["need"] not in ans[-600:] and time.time() - it["sent_t"] < 60 * it.get("max_min", 15): stable = False   # 7 Dec: long Thinking answers were saved mid-thought -> wait for the end marker (e.g. DONE)
             it["prev_len"] = n
             # owner 28 Nov 17:20: Meta sometimes shows only the spinning logo and never answers -> ask once more IN THE SAME CHAT before giving up
-            if not stable and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > nudge_at(it):   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
+            if not stable and not sd and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > nudge_at(it):   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
                 try:
                     ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
                     ed.click(); time.sleep(0.8); pg.keyboard.insert_text("Could you please reply"); time.sleep(1.5)
@@ -679,6 +684,9 @@ with sync_playwright() as p:
                 except Exception as e: log(it["name"], "nudge failed", type(e).__name__)
             if it.get("nudged") and not stable and time.time() - it["nudged"] < 8 * 60 and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
+            if not stable and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):   # last look before giving up: a complete short answer counts
+                sd2 = short_done(pg, it, False)
+                if sd2: ans = sd2; stable = True; it["short_done"] = True
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
             if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
