@@ -46,6 +46,17 @@ T0 = time.time(); TABS = max(1, int(CFG.get("tabs") or 10)); DIR = CFG["dir"]; I
 SOFT, HARD = 60 * CFG.get("max_min", 285), 60 * CFG.get("hard_min", 305)
 ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
 # owner 2 Dec 2026 "speed it up": FAST = parallel tab loading, claim only 2 groups at a time, quicker re-checks. Test on Meta 8 first.
+# 28 Dec 10:20 "two hands": one browser did everything one after another (send, then look, then send), about 23 s for each answer. On the accounts in HANDS a second process of the SAME worker runs beside it:
+# each takes its own half of the inbox (by name) with HALF of the tabs, so the account never has more than 20 tabs open. Hand 0 writes the heartbeat for both.
+import zlib, subprocess
+HANDS = re.sub(r"\D", "", ACCOUNT) in ("5", "12", "25", "36"); HAND = int(os.environ.get("HAND", "0")); KID = None; HF = "/tmp/hand1.json"; HE = "/tmp/hands_end"
+if HANDS:
+    TABS = max(1, TABS // 2)
+    if HAND == 0: KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"})
+def mine_(key): return not HANDS or (HAND == 0 and KID.poll() is not None) or zlib.crc32(key.rsplit("/", 1)[-1].encode()) % 2 == HAND
+def hand1():
+    try: return json.load(open(HF)) if KID is not None else {}
+    except Exception: return {}
 QUICK = bool(CFG.get("quick"))   # 27 Dec: shorter waits while sending, 4 accounts first; without the flag nothing changes
 FAST = CFG.get("fast", True)   # 2 Dec 06:40: Meta 8 test = 52 done vs 24 on Meta 9 (same 10 tabs), 0 failures -> all accounts
 def put(k, body, ct="text/plain; charset=utf-8"): S3.put_object(Bucket=B, Key=k, Body=body if isinstance(body, bytes) else body.encode("utf-8"), ContentType=ct)
@@ -66,7 +77,7 @@ def log(*a):
 def _ev_flush():
     _EV_T[0] = time.time()
     if _EV: print(time.strftime("%H:%M:%S"), "events", json.dumps(_EV, sort_keys=True), "counts", json.dumps(CNT), flush=True); _EV.clear()
-STATE = "/tmp/meta_state.json"; open(STATE, "wb").write(get(CFG["session"]))
+STATE = f"/tmp/meta_state{HAND}.json"; open(STATE, "wb").write(get(CFG["session"]))
 from playwright.sync_api import sync_playwright
 LIMIT_WORDS = ["reached your limit", "reached the limit", "message limit", "usage limit", "rate limit", "limit reached", "daily limit",
                "try again later", "log in", "suspicious", "confirm your identity", "checkpoint", "too many requests", "too many messages", "slow down"]   # 15 Dec: plain "too many" matched Meta's own answers
@@ -242,13 +253,21 @@ def heartbeat(extra=None):
     hb["name"] = CFG.get("name"); hb["fu"] = 2 if (CFG.get("fu_fast") or ACC_FAST) else 1
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
+    if HANDS and HAND == 1:
+        json.dump(hb, open(HF + "t", "w")); os.replace(HF + "t", HF); return
+    h1 = hand1()
+    if h1:
+        for k_ in ("open", "claimed", "sent", "done", "failed"): hb[k_] = hb.get(k_, 0) + h1.get(k_, 0)
+        hb["tabs"] = 2 * TABS; hb["hands"] = 2; hb["done1"] = h1.get("done", 0); hb["account_stop"] = hb["account_stop"] or h1.get("account_stop", "")
+        if hb["account_stop"]: hb["claiming"] = False
+    if h1.get("account_stop") and not STOP["v"]: STOP["v"] = h1["account_stop"]
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
 # 28 Dec 2026 owner: "send, close, come back after about 5 minutes". Measured on 7500 answers: normal answers need 5-8 min (short kinds 3-5), but every chat was reopened after 1 min and half of them got "Could you please reply" at 3 min.
 CALM = False   # 28 Dec 09:30: coming back after about 5 minutes gave 2.4 to 2.8 answers a minute, coming back after 1 minute 3.0 (same 13 minutes, 37 workers)
 QUICK = QUICK or re.sub(r"\D", "", ACCOUNT) in ("1", "2", "7", "10", "22", "23", "27", "30")   # 28 Dec 08:35: eight more with both
 def first_look(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
 def nudge_at(it): return 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
-def claiming(): return not STOP["v"] and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
+def claiming(): return not STOP["v"] and not os.path.exists(HE) and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
 
 # ---------------- 6 Dec 2026 owner: CLIP jobs on the SAME text worker (Meta 10-22 only; lane.py decides who gets them) ----------------
 # Inbox item {"kind": "clip", "name", "prompt", "out", "max_min", "clip": {id, reel, key, shot, sec, ref_image_r2_key|null}, "chat"?}
@@ -697,7 +716,7 @@ with sync_playwright() as p:
         new = []
         try: objs = S3.list_objects_v2(Bucket=B, Prefix=INBOX).get("Contents", [])
         except Exception: objs = []
-        objs = sorted(objs, key=lambda o: o["Key"])
+        objs = sorted([o for o in objs if mine_(o["Key"])], key=lambda o: o["Key"])
         if FAST:   # claim only what can be sent now, so the rest is not left waiting (and timed) inside this worker
             open_n = sum(1 for it in ITEMS.values() if not it.get("finished") and not it.get("chat"))
             objs = objs[:max(0, 2 * TABS - open_n)]
@@ -757,6 +776,10 @@ with sync_playwright() as p:
     for it in ITEMS.values():
         if not it.get("finished"):
             R[it["name"]]["state"] = "SENT, NOT COLLECTED" if it.get("chat") else "NOT STARTED (worker exit)"; save_item(it)
+    if KID is not None:   # hand 1 collects what it has sent, then the worker ends
+        open(HE, "w").write("1")
+        while KID.poll() is None and time.time() - T0 < HARD + 300: heartbeat({"claiming": False}); time.sleep(10)
+        if KID.poll() is None: KID.terminate()
     heartbeat({"exited": True})
     log("worker end", CNT, "minutes", round((time.time() - T0) / 60, 1), "stop", STOP["v"][:60])
     br.close()
