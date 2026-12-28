@@ -238,6 +238,10 @@ def heartbeat(extra=None):
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
+# 28 Dec 2026 owner: "send, close, come back after about 5 minutes". Measured on 7500 answers: normal answers need 5-8 min (short kinds 3-5), but every chat was reopened after 1 min and half of them got "Could you please reply" at 3 min.
+CALM = re.sub(r"\D", "", ACCOUNT) in ("5", "11", "26", "34")
+def first_look(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
+def nudge_at(it): return 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
 def claiming(): return not STOP["v"] and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
 
 # ---------------- 6 Dec 2026 owner: CLIP jobs on the SAME text worker (Meta 10-22 only; lane.py decides who gets them) ----------------
@@ -658,7 +662,7 @@ with sync_playwright() as p:
             if stable and it.get("need") and it["need"] not in ans[-600:] and time.time() - it["sent_t"] < 60 * it.get("max_min", 15): stable = False   # 7 Dec: long Thinking answers were saved mid-thought -> wait for the end marker (e.g. DONE)
             it["prev_len"] = n
             # owner 28 Nov 17:20: Meta sometimes shows only the spinning logo and never answers -> ask once more IN THE SAME CHAT before giving up
-            if not stable and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > 3 * 60:   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
+            if not stable and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > nudge_at(it):   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
                 try:
                     ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
                     ed.click(); time.sleep(0.8); pg.keyboard.insert_text("Could you please reply"); time.sleep(1.5)
@@ -677,7 +681,7 @@ with sync_playwright() as p:
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
@@ -688,6 +692,7 @@ with sync_playwright() as p:
         if FAST:   # claim only what can be sent now, so the rest is not left waiting (and timed) inside this worker
             open_n = sum(1 for it in ITEMS.values() if not it.get("finished") and not it.get("chat"))
             objs = objs[:max(0, 2 * TABS - open_n)]
+            if CALM: objs = objs[:max(0, 2 * TABS - sum(1 for it in ITEMS.values() if not it.get("finished")))]   # never more than 40 waiting chats
         for o in objs:
             b = get(o["Key"])
             try: S3.delete_object(Bucket=B, Key=o["Key"])
@@ -725,7 +730,7 @@ with sync_playwright() as p:
         if claim_send(): last_act = time.time()
         if STOP["v"]: break
         now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
-        due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > 60 and it.get("next_check", 0) <= now_],
+        due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > first_look(it) and it.get("next_check", 0) <= now_],
                      key=lambda x: x["sent_t"])
         if due and time.time() - last_collect > 10:
             last_collect = time.time()
