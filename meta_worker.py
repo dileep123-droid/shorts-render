@@ -59,7 +59,23 @@ def hand1():
     except Exception: return {}
 QUICK = bool(CFG.get("quick"))   # 27 Dec: shorter waits while sending, 4 accounts first; without the flag nothing changes
 FAST = CFG.get("fast", True)   # 2 Dec 06:40: Meta 8 test = 52 done vs 24 on Meta 9 (same 10 tabs), 0 failures -> all accounts
-def put(k, body, ct="text/plain; charset=utf-8"): S3.put_object(Bucket=B, Key=k, Body=body if isinstance(body, bytes) else body.encode("utf-8"), ContentType=ct)
+# 28 Dec 10:45 owner: come back when the answer can really be there (short questions early, long ones later) and fill the gap with new questions. TIMED accounts also save their files in the background:
+# every answer means 4-5 small files on Drive, about 1 s each, and the browser stood still meanwhile. One writer, in order, with its own connection.
+TIMED = re.sub(r"\D", "", ACCOUNT) in ("4", "11", "16", "28", "33", "38"); PT = {"send": 0.0, "look": 0.0, "idle": 0.0, "looks": 0, "nudges": 0}
+import queue, threading
+WQ = queue.Queue()
+def _writer():
+    s3 = LaneS3(None, CFG.get("folder"))
+    while True:
+        kw = WQ.get()
+        for t_ in range(5):
+            try: s3.put_object(**kw); break
+            except Exception as e:
+                if t_ == 4: print(time.strftime("%H:%M:%S"), "background save failed", type(e).__name__, flush=True)
+                time.sleep(3 * (t_ + 1))
+        WQ.task_done()
+if TIMED: threading.Thread(target=_writer, daemon=True).start()
+def put(k, body, ct="text/plain; charset=utf-8"): (S3.put_object if not TIMED else lambda **kw: WQ.put(kw))(Bucket=B, Key=k, Body=body if isinstance(body, bytes) else body.encode("utf-8"), ContentType=ct)
 def get(k):
     try: return S3.get_object(Bucket=B, Key=k)["Body"].read()
     except Exception: return None
@@ -253,6 +269,7 @@ def heartbeat(extra=None):
     hb["name"] = CFG.get("name"); hb["fu"] = 2 if (CFG.get("fu_fast") or ACC_FAST) else 1
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
+    hb["pt"] = {k_: round(v_) for k_, v_ in PT.items()}; hb["timed"] = TIMED; hb["wq"] = WQ.qsize()
     if HANDS and HAND == 1:
         json.dump(hb, open(HF + "t", "w")); os.replace(HF + "t", HF); return
     h1 = hand1()
@@ -265,8 +282,12 @@ def heartbeat(extra=None):
 # 28 Dec 2026 owner: "send, close, come back after about 5 minutes". Measured on 7500 answers: normal answers need 5-8 min (short kinds 3-5), but every chat was reopened after 1 min and half of them got "Could you please reply" at 3 min.
 CALM = False   # 28 Dec 09:30: coming back after about 5 minutes gave 2.4 to 2.8 answers a minute, coming back after 1 minute 3.0 (same 13 minutes, 37 workers)
 QUICK = QUICK or re.sub(r"\D", "", ACCOUNT) in ("1", "2", "7", "10", "22", "23", "27", "30")   # 28 Dec 08:35: eight more with both
-def first_look(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
-def nudge_at(it): return 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
+FIRST = {"le1": 165, "lj1": 165, "ct1": 200, "st4": 220, "ho2": 180, "le2": 200, "lj2": 260, "ch1": 300, "la1": 330, "la2": 360, "la3": 400, "fi2": 330, "sa1": 300, "sa2": 340, "sa3": 340, "sc1": 400, "sc2": 380, "sc3": 440}   # a little before the fastest answers of 3700 measured ones
+def first_look(it):
+    if TIMED: return 60 if it.get("nudged") else FIRST.get(it["name"][:3], 200)
+    return first_look_(it)
+def first_look_(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
+def nudge_at(it): return FIRST.get(it["name"][:3], 200) if TIMED else 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
 def claiming(): return not STOP["v"] and not os.path.exists(HE) and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
 
 # ---------------- 6 Dec 2026 owner: CLIP jobs on the SAME text worker (Meta 10-22 only; lane.py decides who gets them) ----------------
@@ -700,7 +721,7 @@ with sync_playwright() as p:
                         try: sent = pg.evaluate("()=>[...document.querySelectorAll('div,span,p')].some(e=>e.children.length==0 && (e.innerText||'').trim()==='Could you please reply')")
                         except Exception: sent = False
                         if sent: break
-                    it["nudged"] = time.time(); R[it["name"]]["nudged"] = "sent" if sent else "typed, not confirmed"; log(it["name"], "NUDGED", "sent" if sent else "NOT CONFIRMED")
+                    PT["nudges"] += 1; it["nudged"] = time.time(); R[it["name"]]["nudged"] = "sent" if sent else "typed, not confirmed"; log(it["name"], "NUDGED", "sent" if sent else "NOT CONFIRMED")
                 except Exception as e: log(it["name"], "nudge failed", type(e).__name__)
             if it.get("nudged") and not stable and time.time() - it["nudged"] < 8 * 60 and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
@@ -709,7 +730,7 @@ with sync_playwright() as p:
                 if sd2: ans = sd2; stable = True; it["short_done"] = True
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 45 if TIMED else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
@@ -755,7 +776,9 @@ with sync_playwright() as p:
     log("worker", CFG.get("name"), "account", ACCOUNT, "tabs", TABS); heartbeat({"phase": "start"})
     last_collect = 0; last_act = time.time(); IDLE = 60 * CFG.get("idle_min", 20)
     while True:
+        t_ = time.time()
         if claim_send(): last_act = time.time()
+        PT["send"] += time.time() - t_
         if STOP["v"]: break
         now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
         due = sorted([it for it in ITEMS.values() if it.get("chat") and not it.get("finished") and now_ - it["sent_t"] > first_look(it) and it.get("next_check", 0) <= now_],
@@ -763,16 +786,17 @@ with sync_playwright() as p:
         if due and time.time() - last_collect > 10:
             last_collect = time.time()
             for i in range(0, min(len(due), 3 * TABS), TABS):
-                collect_group(due[i:i + TABS])
+                t_ = time.time(); collect_group(due[i:i + TABS]); PT["look"] += time.time() - t_; PT["looks"] += len(due[i:i + TABS])
                 if STOP["v"]: break
-                if claim_send(): last_act = time.time()   # owner 1 Dec 19:40: new jobs are sent between collect groups, never wait for a whole pass
+                t_ = time.time(); g_ = claim_send(); PT["send"] += time.time() - t_
+                if g_: last_act = time.time()   # owner 1 Dec 19:40: new jobs are sent between collect groups, never wait for a whole pass
         heartbeat()
         open_ = [it for it in ITEMS.values() if not it.get("finished")]
         if open_: last_act = time.time()
         if not claiming() and not open_: break
         if not open_ and time.time() - last_act > IDLE: log("idle", CFG.get("idle_min", 20), "min: exit"); break
         if time.time() - T0 > HARD: break
-        time.sleep(random.uniform(2, 4))
+        t_ = random.uniform(2, 4); PT["idle"] += t_; time.sleep(t_)
     for it in ITEMS.values():
         if not it.get("finished"):
             R[it["name"]]["state"] = "SENT, NOT COLLECTED" if it.get("chat") else "NOT STARTED (worker exit)"; save_item(it)
@@ -781,5 +805,7 @@ with sync_playwright() as p:
         while KID.poll() is None and time.time() - T0 < HARD + 300: heartbeat({"claiming": False}); time.sleep(10)
         if KID.poll() is None: KID.terminate()
     heartbeat({"exited": True})
+    t_ = time.time()
+    while TIMED and WQ.unfinished_tasks and time.time() - t_ < 300: time.sleep(1)   # everything saved before the end
     log("worker end", CNT, "minutes", round((time.time() - T0) / 60, 1), "stop", STOP["v"][:60])
     br.close()
