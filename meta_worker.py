@@ -244,7 +244,8 @@ def heartbeat(extra=None):
     if extra: hb.update(extra)
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
 # 28 Dec 2026 owner: "send, close, come back after about 5 minutes". Measured on 7500 answers: normal answers need 5-8 min (short kinds 3-5), but every chat was reopened after 1 min and half of them got "Could you please reply" at 3 min.
-CALM = re.sub(r"\D", "", ACCOUNT) in ("5", "11", "26", "34", "3", "9")   # 3 and 9 also have the quick sending
+CALM = re.sub(r"\D", "", ACCOUNT) in ("5", "11", "26", "34", "3", "9", "1", "2", "7", "10", "22", "23", "27", "30")   # 3 and 9 also have the quick sending
+QUICK = QUICK or re.sub(r"\D", "", ACCOUNT) in ("1", "2", "7", "10", "22", "23", "27", "30")   # 28 Dec 08:35: eight more with both
 def first_look(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
 def nudge_at(it): return 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
 def claiming(): return not STOP["v"] and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
