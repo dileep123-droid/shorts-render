@@ -1,0 +1,30 @@
+name: vfast
+run-name: ${{ inputs.jobs }} ${{ inputs.num }} login ${{ inputs.login }}
+on:
+  workflow_dispatch:
+    inputs:
+      login: {required: true}
+      num: {required: true}
+      of: {required: true}
+      jobs: {required: true}
+      minutes: {required: false, default: '320'}
+permissions: {contents: read}
+concurrency: {group: "vfast-${{ inputs.jobs }}-${{ inputs.num }}", cancel-in-progress: false}
+jobs:
+  run:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q google-api-python-client google-auth pillow numpy > /dev/null
+      - run: python -u boss/vfast.py
+        env:
+          API: "34"
+          LOGIN: ${{ inputs.login }}
+          NUM: ${{ inputs.num }}
+          OF: ${{ inputs.of }}
+          JOBS: ${{ inputs.jobs }}
+          MINUTES: ${{ inputs.minutes }}
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
