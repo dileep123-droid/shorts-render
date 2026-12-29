@@ -118,7 +118,7 @@ def run(p):
                         while time.time() - c < 1.3 and not up: up = shown(p); up or time.sleep(.06)
                         if up: break
                     if miss or n: p.adb("shell", "input keycombination 113 29; input keyevent 67")
-                    p.clip(t + JB_["prompt"].replace("{L}", JV["lang"])); p.adb("shell", "input", "keyevent", "279"); time.sleep(.6)
+                    p.clip(t + (B[i].get("prompt") or JV.get("prompt_" + key.rsplit("_", 1)[-1]) or JV.get("prompt") or JB_["prompt"]).replace("{L}", JV["lang"])); p.adb("shell", "input", "keyevent", "279"); time.sleep(.6)
                     RC = G["rec_on"](); p.adb("shell", "input keyevent 66 3")
                 t3 = time.time(); end = G["still"](RC, 2.2, 30 + len(t) / 7, 9); st = RC["seen"] - t3 if RC["seen"] else None; x = G["trim"](G["rec_off"](RC)); sec = len(x) / 88200; h = G["holes"](x) if len(x) else 0
                 if h:
