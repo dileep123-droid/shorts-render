@@ -94,7 +94,10 @@ def run(p):
     def openc():
         nonlocal limit
         with OP:
-            t = time.time(); r = bool(G["opencall"]() or G["opencall"]()); home(); limit = time.time() + 60 * (41 + 3 * p.k); log("call", p.k, r, round(time.time() - t), "s"); return r
+            t = time.time(); r = bool(G["opencall"]() or G["opencall"]())
+            if not r:
+                p.open(); time.sleep(5); log("screen", p.k, [z for z in dict.fromkeys(__import__("re").findall(r'(?:text|content-desc)="([^"]{1,90})"', G["ui_"]()))][:18])
+            home(); limit = time.time() + 60 * (41 + 3 * p.k); log("call", p.k, r, round(time.time() - t), "s"); return r
     try:
         sh(p.A + "shell device_config put systemui clipboard_overlay_enabled false")
         if not openc() and not openc(): log("phone", p.k, "has no call", [z for z in dict.fromkeys(__import__("re").findall(r'(?:text|content-desc)="([^"]{1,90})"', G["ui_"]()))][:14]); return
