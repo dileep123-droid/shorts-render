@@ -1,0 +1,29 @@
+name: fj
+run-name: fj ${{ inputs.parts }}
+on:
+  workflow_dispatch:
+    inputs:
+      parts: {description: 'json list of part numbers', required: true}
+permissions:
+  contents: read
+jobs:
+  w:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        p: ${{ fromJSON(inputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q numpy scipy praat-parselmouth google-api-python-client google-auth
+          python boss/fj.py ${{ matrix.p }}
+        env:
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+          OMP_NUM_THREADS: 1
+          OPENBLAS_NUM_THREADS: 1
