@@ -90,7 +90,7 @@ def save(i):
 def put_(f, n): D.d.files().create(body={"name": n, "parents": [OUT]}, media_body=MediaFileUpload(f), fields="id").execute(num_retries=6)
 def shown(q): return b"mInputShown=true" in q.adb("shell", 'dumpsys input_method | grep -m1 -oE "mInputShown=[a-z]+"')
 def run(p):
-    G = agent(p, 200 + p.k); home = lambda: p.adb("shell", "input", "keyevent", "3"); miss = 0; limit = 0
+    G = agent(p, 200 + p.k); home = lambda: p.adb("shell", "input", "keyevent", "3"); miss = 0; limit = 0; stuck = 0; last5 = []
     def openc():
         nonlocal limit
         with OP:
@@ -131,6 +131,10 @@ def run(p):
                 w = "no voice" if not RC["seen"] else "cut" if not end else "still talking" if st < -.4 else "glitches" if h > 0 or len(br) > 2 else "wrong pace" if not ref * lo < cps < ref * hi else ""
                 miss = miss + 1 if w == "no voice" else 0; S["tries"] += 1
                 if RC["seen"]: S["speak"] += RC["last"] - RC["seen"]
+                last5 = (last5 + [(len(t), sec)])[-5:] if RC["seen"] and end else last5
+                if len(last5) == 5 and all(4.3 <= z[1] <= 5.5 for z in last5) and max(z[0] for z in last5) > 1.7 * min(z[0] for z in last5): stuck = 2
+                stuck = 2 if stuck >= 2 else stuck + 1 if w == "wrong pace" and 4.2 <= sec <= 5.6 else 0 if w == "wrong pace" else stuck
+                if stuck >= 2: limit = 0; stuck = 0; last5 = []; S["why"]["NEW CALL, stuck"] = S["why"].get("NEW CALL, stuck", 0) + 1   # 30 Dec: a stuck call gives the same 5 second answer to everything
                 if w: why.append(w); S["why"][w] = S["why"].get(w, 0) + 1; continue
                 y = G["edges"](x); v = np.abs(y[:, 0]); good = np.clip(y * (3000 / max(1, np.sqrt((v[v > 300] ** 2).mean()) if (v > 300).any() else 3000)), -32000, 32000).astype(np.int16).reshape(-1); break
             with LK:
