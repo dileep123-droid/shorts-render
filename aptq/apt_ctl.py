@@ -23,7 +23,17 @@ for k in I['order']:
     ORDER.append(k['id']);J.setdefault(k['id'],{'st':'new','n':0,'step':'make'})
 S.idx={};S.t=min([j['t'] for j in J.values() if j['st']=='wait']+[time.time()])-120
 put=lambda k,b:S.put_object(Bucket='drive',Key=k,Body=b if isinstance(b,bytes) else b.encode());get=lambda k:S.get_object(Bucket='drive',Key=k)['Body'].read().decode('utf8','ignore')
-def done(id_,o):
+from concurrent.futures import ThreadPoolExecutor
+TP=ThreadPoolExecutor(10);PEND={}
+def done(id_,o):PEND[id_]=json.loads(json.dumps(o))   # uploaded together by flush(); the state is saved only after that
+def flush():
+    def one(k):
+        try:done_(k,PEND[k]);return k
+        except Exception as e:log('retry save',type(e).__name__)
+    for k in list(TP.map(one,list(PEND))):
+        if k:PEND.pop(k)
+    return not PEND
+def done_(id_,o):
     n=id_.replace('|','_')+'.json';b=json.dumps(o,ensure_ascii=False).encode();x=ff(n,OUTF)
     if x:S._ex(S.d.files().update(fileId=x[0]['id'],media_body=wr(b)))
     else:S._ex(S.d.files().create(body={'name':n,'parents':[OUTF]},media_body=wr(b),fields='id'))
@@ -82,26 +92,35 @@ while time.time()-T0<LIMIT:
     if time.time()-lasts>200:
         lasts=time.time()
         if ff('apt_STOP',S.folder):log('stop file seen');break
-    for q in ORDER:
+    S._refresh();tr=time.time();WQ=[q for q in ORDER if J[q]['st']=='wait']
+    def rd1(q):   # result and answer of one job, ten jobs at the same time
+        try:
+            nm=J[q]['nm'];f=S._find(f's2work/ai_lane/{nm}/result.json',False)
+            if not f:return q,None,''
+            r=json.loads(rd(f['id']));R=''
+            if str(r.get('state','')).startswith('DONE'):
+                f=S._find(f's2work/ai_lane/{nm}/answer.md',False);R=rd(f['id']).decode('utf8','ignore') if f else ''
+                if not f and time.time()-J[q]['t']<60*60:return q,None,''   # the answer is not in the list yet
+            return q,r,R
+        except Exception as e:log('retry read',type(e).__name__);return q,None,''
+    for q,r,R in TP.map(rd1,WQ):
         j=J[q]
-        if j['st']!='wait':continue
-        rk=f"s2work/ai_lane/{j['nm']}/result.json"
-        if S._find(rk):
-            r=json.loads(get(rk));s=r.get('state','')
+        if r:
+            s=r.get('state','')
             if s in('started','sent'):
                 if time.time()-j['t']<45*60:continue
                 s='TIMEOUT'
             if s.startswith('DONE'):
-                try:R=get(f"s2work/ai_lane/{j['nm']}/answer.md")
-                except Exception:R=''
                 take(q,j,R);continue
             if re.search(r'LOGGED|CHECKPOINT|NO PROMPT BOX|account stop|limit/login',s):Z['off'][j['a']]=time.time()+9e8;j['st']='new';log('account',j['a'],s[:40],'- switched off');continue
             j.setdefault('used',[]).append(j['a']);fail(q,j,s)
         elif time.time()-j['t']>70*60:fail(q,j,'no answer from the worker')
+    flush();tr=time.time()-tr
     if time.time()-lastr>90:
         lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] if (m:=re.search(r'/w(\d+)_',x['display_title'])) and m[1] in ACS}
     left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
+    SEND=[]
     for a in sorted(free,key=lambda a:wn[a]):
         if not left:break
         if a not in cl:
@@ -112,10 +131,19 @@ while time.time()-T0<LIMIT:
             q=next((x for x in left[:300] if J[x].get('by')!=a and a not in J[x].get('used',[])),None)   # the checker is always another account
             if not q:break
             left.remove(q);j=J[q];nm=f"apt_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
-            put(f'{W_}w{a}/inbox/{nm}.json',json.dumps({'name':nm,'prompt':prompt(q,j),'out':f's2work/ai_lane/{nm}/','max_min':25,'need':'DONE'},ensure_ascii=False));j.update(st='wait',a=a,nm=nm,t=time.time());wn[a]+=1
-    save();c=collections.Counter((q.split('|')[0],J[q]['st'],J[q].get('step','')) for q in ORDER)
-    if time.time()-lastl>120:lastl=time.time();log('progress',{' '.join(k):v for k,v in sorted(c.items())},'workers',len(cl))
+            SEND.append((q,f'{W_}w{a}/inbox/{nm}.json',json.dumps({'name':nm,'prompt':prompt(q,j),'out':f's2work/ai_lane/{nm}/','max_min':25,'need':'DONE'},ensure_ascii=False)));j.update(st='wait',a=a,nm=nm,t=time.time());wn[a]+=1
+    def sd(x):
+        try:put(x[1],x[2]);return None
+        except Exception as e:log('retry send',type(e).__name__);return x[0]
+    for q in TP.map(sd,SEND):
+        if q:J[q]['st']='new'
+    if not PEND:save()
+    c=collections.Counter((q.split('|')[0],J[q]['st'],J[q].get('step','')) for q in ORDER)
+    if time.time()-lastl>120:lastl=time.time();log('progress',{' '.join(k):v for k,v in sorted(c.items())},'workers',len(cl),'read s',round(tr),'sent',len(SEND))
     if all(J[q]['st'] in('ok','aside') for q in ORDER):break
   except Exception as e:log('retry',type(e).__name__,str(e)[:60] if isinstance(e,(KeyError,ValueError,TypeError)) else '')
   time.sleep(12)
+for _ in range(6):
+    if flush():break
+    time.sleep(10)
 save(True);log('END',dict(collections.Counter(J[q]['st'] for q in ORDER)))
