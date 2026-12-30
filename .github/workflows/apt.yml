@@ -6,6 +6,8 @@ on:
       run_min: {required: false, default: "280"}
       only: {required: false, default: ""}
       per: {required: false, default: "12"}
+  schedule:
+    - cron: "7,27,47 * * * *"
 concurrency: {group: apt, cancel-in-progress: false}
 permissions: {contents: read, actions: write}
 jobs:
