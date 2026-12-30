@@ -35,11 +35,32 @@ def parse_q(R):   # -> list of questions that keep the exact form
         if all(d.get(x) for x in KEY.split('|')) and re.match(r'[ABCD]\b',d['ANSWER'].strip()):
             O.append(dict(lv=(lv[1].lower() if lv else 'medium'),text=d['QUESTION'],o={x:d[x] for x in 'ABCD'},ans=d['ANSWER'].strip()[0],hint=d['HINT'],sol=d['SOLUTION'],mis=d['MISTAKES'],code=d['CODE'].split('\n')[0].strip()))
     return O
+def sums(t):   # every plain calculation "a × b = c" of the explanation -> the wrong ones
+    B=[]
+    for l in t.split('\n'):
+        l=re.sub(r'(?<=\d),(?=\d{2,3}\b)','',re.sub(r'^\s*Step \d+\s*:','',l)).replace('−','-').replace('÷','/').replace('*','×');P=re.split(r'=|≈',l)
+        for a,b in zip(P,P[1:]):
+            x=re.search(r'[\d.()\s+\-×/^]+$',a);y=re.match(r'[\d.()\s+\-×/^]+',b)
+            if not x or not y:continue
+            pre=a[:x.start()];post=b[y.end():];e=x[0].strip().lstrip('.').strip();c=y[0].strip().rstrip('.').strip()
+            if not e or not c or re.match(r'[+×/^)]',e) or re.match(r'-\s',e) or re.search(r'[+\-×/^(]$',c+e) or re.search(r'\d\s+[\d(]|\)\s*[\d(]|\d\(',e+' | '+c):continue
+            if pre and not x[0][0].isspace() and pre[-1] not in ',;"':continue
+            if re.search(r'(sin|cos|tan|cot|sec|cosec|log|sqrt|root|of|mod|base|√|π|θ|%|°|[+\-×/^]|\d\s*:|\b[a-zA-Z])\s*$',pre) or re.match(r'\s*(remainder|[%°π√:!⁄]|with rem)',post) or re.match(r'[a-zA-Z]',post) and not y[0][-1].isspace():continue
+            if not re.search(r'[+\-×/^]',e[1:]):continue
+            if re.search(r'/\s*[\d.]+\s*/',e+' | '+c) or re.match(r'[²³⁰-₟]|\s*(percent|h\b|hours?|min|layers?|units?|parts?)',post) and '/' in e:continue
+            try:v,w=val(e),val(c)
+            except Exception:continue
+            if not all(isinstance(z,(int,float)) for z in(v,w)):continue
+            d=re.fullmatch(r'-?\d+(?:\.(\d+))?',c);tol=(.6*10**-len(d[1]) if d[1] else (.51 if re.search('about|nearly|almost|round|approx|≈',l) else 1e-6)) if d else 1e-6
+            if abs(v-w)>tol+1e-9*abs(v):B.append(f'{e} = {c}')
+    return B
 def test_q(q,old):   # -> '' or the fault
     o=[re.sub(r'\s+',' ',x).strip().lower() for x in q['o'].values()]
     if len(set(o))<4:return 'same options'
     if any(SM(None,q['text'].lower(),x.lower()).ratio()>.93 for x in old):return 'repeated question'
     if re.search(r'https?://|figure below|shown below|given figure|diagram below',q['text'],re.I):return 'needs a picture'
+    if len(re.findall(r'^\s*Step \d',q['sol'],re.M))<3:return 'explanation too short'
+    if sums(q['sol']):return 'a wrong calculation in the explanation'
     c=q['code']
     if re.match(r'none\b',c,re.I):q['calc']=0;return ''
     try:v=val(c)
@@ -99,7 +120,10 @@ Rules
 - Everything needed stands in the words of the question. No pictures. If a table is needed, write it inside the question in words, row by row.
 - Exactly one option is right. Four different options. The three wrong ones come from real mistakes. The right option is A, B, C and D about equally often.
 - Real-life numbers and a clean answer. Simple exam English, Indian names, rupees. No brands, no real people.
-- HINT helps to start but does not give the answer. SOLUTION: 2 to 5 short steps with every number, by the simple method.
+- HINT: one or two short sentences. It shows the first small step of the way, so that the student can start alone. It never gives the answer.
+- SOLUTION is read by a student who chose a wrong option and does not know this method yet. Explain everything from the beginning, very simply, like a kind teacher at the board, by the METHOD above. 4 to 8 lines, each on its own line, starting with "Step 1:", "Step 2:" and so on. Step 1 says what is given and what is asked. Then one small action in each step: first say in plain words what we do and why, then show the calculation with every number. Never jump over a calculation. Explain a rule or a special word when you use it. The last step says the answer and the letter of the option, and shows a quick check that it is right.
+- Easy words, short sentences. No textbook language, no short forms that were not explained.
+- MISTAKES: for each wrong option one full sentence to the student: what went wrong in the thinking and what to do instead.
 - CODE: one line that calculates the right answer from the numbers of the question in the long, direct way. Python form, but write multiplication as \u00d7 and power as ^ , never a star. Allowed: numbers, brackets, + - \u00d7 / // % ^, sum, range, min, max, abs, round, sqrt, gcd, lcm, factorial, comb, pi, sin, cos, tan (degrees), log(x, base). If the answer is not a number, write CODE: NONE
 
 Exact form, plain text, nothing in bold, no table:
@@ -111,8 +135,10 @@ C: ...
 D: ...
 ANSWER: C
 HINT: ...
-SOLUTION: ...
-MISTAKES: A forgets ... ; B adds ... ; D ...
+SOLUTION: Step 1: ...
+Step 2: ...
+Step 3: ...
+MISTAKES: A: ... ; B: ... ; D: ...
 CODE: 5\u00d721-4\u00d720
 
 Solve every question twice before you write its answer.{av}
