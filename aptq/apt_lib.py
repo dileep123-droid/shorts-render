@@ -138,7 +138,7 @@ How it must sound
 - Say the MEANING in the way people really speak. Never follow the shape of the English sentence. If it sounds translated, say it more simply.
 - Use the maths words students really hear in class. Everyday English words that people use while speaking (number, average, percent, speed, option, formula, minus) are welcome, written in {n} letters. Do not use too many, and do not use rare bookish words.
 - Every fact, step and condition stays exactly the same. Add nothing, leave nothing out.
-- V lines: write numbers as digits (24, 3/4, 2.5). Letters used as names or codes (A, B, x, PQR) stay English.
+- V lines: only the numbers of the problem and of the calculation are digits (24, 3/4, 2.5). Small counting words in ordinary speech are WORDS of {n}, as people say them: one name, one step, two people, the first time, only one (never "1 name" or "1 step"). Letters used as names or codes (A, B, x, PQR) stay English.
 - B lines: keep every number, sign and formula exactly. Translate only the words.
 - If the lesson is about English letters, codes or words (like coding, series or analogy), keep those letters and example words in English.
 
@@ -149,7 +149,7 @@ def p_tc(it,L,d,lg):
     n,_,s=LANG[lg]
     return f'''You are a {n} teacher of maths and reasoning, and {n} is your mother tongue. Below is a spoken lesson, line by line: the English and its {n} translation. Topic: {it['topic']}. Style wanted: {s} Common English words written in {n} letters are fine.
 
-Find only REAL problems: a wrong meaning, a wrong or missing number, a missing or added fact, a wrong maths word, a sentence a student would not understand when hearing it once, a sentence that sounds like word-for-word English, a jump between written and spoken style, a spelling mistake. Do not change a line that is already good.
+Find only REAL problems: a wrong meaning, a wrong or missing number, a missing or added fact, a wrong maths word, a sentence a student would not understand when hearing it once, a sentence that sounds like word-for-word English, a jump between written and spoken style, a digit where people say a word ("1 name" instead of the {n} word for one), a spelling mistake. Do not change a line that is already good.
 
 For each line with a real problem write exactly:
 FIX 1.3V | the problem in a few English words | the complete corrected {n} line
