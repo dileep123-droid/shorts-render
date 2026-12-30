@@ -21,6 +21,7 @@ jobs:
     env:
       PUBLIC_LOG: "1"
       DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+      LANE_LIST_S: "60"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
