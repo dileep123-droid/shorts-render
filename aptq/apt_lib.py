@@ -1,0 +1,160 @@
+import re,ast,math,json
+from difflib import SequenceMatcher as SM
+FN=dict(sum=sum,range=range,len=len,abs=abs,min=min,max=max,round=round,sqrt=math.sqrt,cbrt=lambda x:math.copysign(abs(x)**(1/3),x),log=lambda x,b=10:math.log(x)/math.log(b),pi=math.pi,sin=lambda d:math.sin(math.radians(d)),cos=lambda d:math.cos(math.radians(d)),tan=lambda d:math.tan(math.radians(d)),gcd=math.gcd,lcm=math.lcm,factorial=lambda n:math.factorial(n) if n<60 else 1/0,comb=math.comb,perm=math.perm)
+def P_(a,b):
+    if abs(b)>200 or abs(a)>1e6:raise ValueError('big')
+    return a**b
+BADN=(ast.Attribute,ast.Lambda,ast.Subscript,ast.Dict,ast.Await,ast.Yield,ast.NamedExpr,ast.JoinedStr)
+class PW(ast.NodeTransformer):
+    def visit_BinOp(s,n):
+        s.generic_visit(n);return ast.copy_location(ast.Call(ast.Name('P_',ast.Load()),[n.left,n.right],[]),n) if isinstance(n.op,ast.Pow) else n
+def val(c):
+    t=ast.parse(c.strip().strip('`').replace('\u00d7','*').replace('\u00f7','/').replace('^','**').replace('\u2212','-'),mode='eval');lo={n.id for n in ast.walk(t) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
+    for n in ast.walk(t):
+        if isinstance(n,BADN) or isinstance(n,ast.Name) and n.id not in FN and n.id not in lo:raise ValueError('not allowed')
+        if isinstance(n,ast.Constant) and not(isinstance(n.value,(int,float)) and abs(n.value)<1e9):raise ValueError('constant')
+        if isinstance(n,ast.Call) and getattr(n.func,'id','')=='range' and any(isinstance(a,ast.Constant) and abs(a.value)>200000 for a in n.args):raise ValueError('range')
+    return eval(compile(ast.fix_missing_locations(PW().visit(t)),'c','eval'),{'__builtins__':{},'P_':P_,**FN})
+def clean(R):
+    for a,b in(('\u2212','-'),('\u00a0',' '),('\\=','='),('\\*','*'),('\\_','_'),('\\|','|')):R=R.replace(a,b)
+    return re.sub(r'\*\*','',R)
+def nums(s):
+    s=s.replace(',','');F=[float(a)/float(b) for a,b in re.findall(r'(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)',s) if float(b)]
+    M=[int(a)+int(b)/int(c) for a,b,c in re.findall(r'(\d+)\s+(\d+)\s*/\s*(\d+)',s) if int(c)]
+    Q=[float(a or 1)*math.sqrt(float(b)) for a,b in re.findall(r'(\d+)?\s*\u221a\s*\(?(\d+)\)?',s)];W=[float(a)*math.pi for a in re.findall(r'(\d+(?:\.\d+)?)\s*\u03c0',s)]
+    return F+M+Q+W+[float(x) for x in re.findall(r'-?\d+(?:\.\d+)?',s)]
+KEY='QUESTION|A|B|C|D|ANSWER|HINT|SOLUTION|MISTAKES|CODE'
+def parse_q(R):   # -> list of questions that keep the exact form
+    O=[]
+    for b in re.split(r'^\W*Q\s*\d+\s*(?=\||$)',clean(R),flags=re.M)[1:]:
+        lv=re.match(r'\s*\|\s*(\w+)',b);d={};k=None
+        for l in b.split('\n')[1:] if lv else b.split('\n'):
+            m=re.match(rf'\s*({KEY})\s*[:)]\s*(.*)',l)
+            if m and m[1] not in d:k=m[1];d[k]=m[2].strip()
+            elif k and l.strip() and not re.match(r'\s*(DONE|===)',l):d[k]+='\n'+l.strip()
+        if all(d.get(x) for x in KEY.split('|')) and re.match(r'[ABCD]\b',d['ANSWER'].strip()):
+            O.append(dict(lv=(lv[1].lower() if lv else 'medium'),text=d['QUESTION'],o={x:d[x] for x in 'ABCD'},ans=d['ANSWER'].strip()[0],hint=d['HINT'],sol=d['SOLUTION'],mis=d['MISTAKES'],code=d['CODE'].split('\n')[0].strip()))
+    return O
+def test_q(q,old):   # -> '' or the fault
+    o=[re.sub(r'\s+',' ',x).strip().lower() for x in q['o'].values()]
+    if len(set(o))<4:return 'same options'
+    if any(SM(None,q['text'].lower(),x.lower()).ratio()>.93 for x in old):return 'repeated question'
+    if re.search(r'https?://|figure below|shown below|given figure|diagram below',q['text'],re.I):return 'needs a picture'
+    c=q['code']
+    if re.match(r'none\b',c,re.I):q['calc']=0;return ''
+    try:v=val(c)
+    except Exception as e:return 'code cannot be read'
+    if isinstance(v,bool):q['calc']=0;return '' if v else 'code false'
+    v=list(v) if isinstance(v,(list,tuple,set)) else [v]
+    if not all(isinstance(x,(int,float)) for x in v):return 'code no number'
+    near=lambda n,x:abs(n-x)<=max(.0051 if n!=int(n) else 1e-6,1e-6*abs(x))
+    hit=[k for k,t in q['o'].items() if all(any(near(n,x) for n in nums(t)) for x in v)]
+    if q['ans'] not in hit:return 'answer is not the calculated value'
+    q['calc']=1;q['val']=v;return ''
+LANG={'te':('Telugu','\u0c00-\u0c7f','Everyday spoken Telugu as a friendly teacher in Andhra Pradesh or Telangana speaks. Not bookish (granthika) Telugu.'),'hi':('Hindi','\u0900-\u097f','Everyday spoken Hindi as a friendly teacher in Delhi or Patna speaks. Not Sanskrit-heavy Hindi. Always say "aap".'),'ta':('Tamil','\u0b80-\u0bff','Everyday spoken Tamil (pechu Tamil) as a good Tamil teacher on YouTube speaks, in every line. Never change to written Tamil.'),'kn':('Kannada','\u0c80-\u0cff','Everyday spoken Kannada as a friendly teacher in Bengaluru or Mysuru speaks. Not old literary Kannada.'),'ml':('Malayalam','\u0d00-\u0d7f','Everyday spoken Malayalam as a friendly teacher in Kerala speaks. Not stiff written Malayalam.')}
+def lines(txt):   # lesson text -> [(key, english)] ; DRAW, CHECK stay English
+    O=[];n=0
+    for b in re.split(r'^(?==== )',txt,flags=re.M):
+        m=re.match(r'=== (\w+) \| (.*?)(?: \| (.*))?$',b,re.M)
+        if not m:continue
+        n+=1;O.append((f'{n}.N',m[2].strip()));p=0
+        for l in b.split('\n')[1:]:
+            if l.startswith('PART:'):p+=1
+            x=re.match(r'(VOICE|BOARD): (.+)',l)
+            if x and x[2].strip()!='-' and (x[1]=='VOICE' or re.search(r'[A-Za-z]{3,}',x[2])):O.append((f'{n}.{p}{x[1][0]}',x[2].strip()))
+    return O
+def parse_t(R,keys):
+    d={}
+    for l in clean(R).split('\n'):
+        m=re.match(r'\s*(\d+\.(?:N|\d+[VB]))\s*[:|]\s*(.+)',l)
+        if m and m[1] in keys and m[1] not in d:d[m[1]]=m[2].strip()
+    return d
+def test_t(L,d,lg):
+    F=[];r=LANG[lg][1]
+    for k,e in L:
+        t=d.get(k)
+        if not t:F.append((k,'missing'));continue
+        n=len(re.findall(f'[{r}]',t));a=len(re.findall('[A-Za-z]',t))
+        if k[-1] in 'VN' and n<max(2,.35*len(e)*.5) and len(e)>12:F.append((k,'not translated'))
+        if k[-1]=='B' and sorted(re.findall(r'\d+(?:\.\d+)?',e))!=sorted(re.findall(r'\d+(?:\.\d+)?',t)):F.append((k,'numbers differ'))
+        if k[-1]=='V' and not .3<len(t)/max(1,len(e))<2.4:F.append((k,'length'))
+        o=''.join(x[1] for g,x in LANG.items() if g!=lg)
+        if re.search(f'[{o}]',t):F.append((k,'other script'))
+    return F
+def p_make(it,have,n):
+    lo='1 to 3 easy, 4 to 7 medium (normal exam level), 8 to 10 hard (exam level with one twist)' if n==10 else 'a mix of easy, medium and hard'
+    av='' if not have else '\n\nThese questions exist already. Yours must be different:\n'+'\n'.join('- '+x[:160] for x in have)
+    return f'''You write practice questions for Indian exam students (SSC, banking, railways, police and state exams, UPSC). Do not search the internet. Write {n} NEW questions of exactly ONE type.
+
+SUBJECT: {it['sub']}
+TOPIC: {it['topic']}
+QUESTION TYPE: {it['name']}
+METHOD: {it['method']}
+MODEL QUESTION (do not repeat it): {it['q']}
+ITS ANSWER: {it['a']}
+
+Rules
+- Levels: {lo}.
+- All questions test exactly this type, but the situation, the given facts and the thing asked change. Do not only change the numbers.
+- Everything needed stands in the words of the question. No pictures. If a table is needed, write it inside the question in words, row by row.
+- Exactly one option is right. Four different options. The three wrong ones come from real mistakes. The right option is A, B, C and D about equally often.
+- Real-life numbers and a clean answer. Simple exam English, Indian names, rupees. No brands, no real people.
+- HINT helps to start but does not give the answer. SOLUTION: 2 to 5 short steps with every number, by the simple method.
+- CODE: one line that calculates the right answer from the numbers of the question in the long, direct way. Python form, but write multiplication as \u00d7 and power as ^ , never a star. Allowed: numbers, brackets, + - \u00d7 / // % ^, sum, range, min, max, abs, round, sqrt, gcd, lcm, factorial, comb, pi, sin, cos, tan (degrees), log(x, base). If the answer is not a number, write CODE: NONE
+
+Exact form, plain text, nothing in bold, no table:
+Q1 | easy
+QUESTION: ...
+A: ...
+B: ...
+C: ...
+D: ...
+ANSWER: C
+HINT: ...
+SOLUTION: ...
+MISTAKES: A forgets ... ; B adds ... ; D ...
+CODE: 5\u00d721-4\u00d720
+
+Solve every question twice before you write its answer.{av}
+
+After the last question write only the word DONE'''
+def p_solve(it,Q):
+    return f'''You are a strict examiner. Solve each question below yourself, from the beginning, without searching the internet. Subject: {it['sub']}, topic: {it['topic']}. Some questions may be faulty: no right option, two right options, a missing fact, or two possible meanings.
+
+'''+'\n\n'.join(f"Q{i+1}: {q['text']}\n"+'\n'.join(f'{k}) {v}' for k,v in q['o'].items()) for i,q in enumerate(Q))+'''
+
+First work out every question step by step. Then finish with one line for each question, exactly like this:
+RESULT Q1 | B | OK
+RESULT Q2 | NONE | FAULTY: two options are right
+The very last line is only the word DONE'''
+def parse_s(R):return {int(m[0]):(m[1].upper(),m[2].strip()) for m in re.findall(r'RESULT\s*Q\s*(\d+)\s*\|\s*([ABCD]|NONE)\b[^|\n]*\|\s*(.+)',clean(R),re.I)}
+def p_tr(it,L,lg):
+    n,_,s=LANG[lg]
+    return f'''Translate a spoken maths and reasoning lesson from English into {n}. Students hear the lines marked V once, while the lines marked B stand on the board. Lines marked N are titles. Topic: {it['topic']}.
+
+How it must sound
+- {s}
+- One warm teacher speaks to one student, in the same style and the same respect form from the first to the last line.
+- Say the MEANING in the way people really speak. Never follow the shape of the English sentence. If it sounds translated, say it more simply.
+- Use the maths words students really hear in class. Everyday English words that people use while speaking (number, average, percent, speed, option, formula, minus) are welcome, written in {n} letters. Do not use too many, and do not use rare bookish words.
+- Every fact, step and condition stays exactly the same. Add nothing, leave nothing out.
+- V lines: write numbers as digits (24, 3/4, 2.5). Letters used as names or codes (A, B, x, PQR) stay English.
+- B lines: keep every number, sign and formula exactly. Translate only the words.
+- If the lesson is about English letters, codes or words (like coding, series or analogy), keep those letters and example words in English.
+
+Write one line for every line below, with the same mark, a colon, and the {n} text. Nothing else. After the last line write only the word DONE
+
+'''+'\n'.join(f'{k}: {e}' for k,e in L)
+def p_tc(it,L,d,lg):
+    n,_,s=LANG[lg]
+    return f'''You are a {n} teacher of maths and reasoning, and {n} is your mother tongue. Below is a spoken lesson, line by line: the English and its {n} translation. Topic: {it['topic']}. Style wanted: {s} Common English words written in {n} letters are fine.
+
+Find only REAL problems: a wrong meaning, a wrong or missing number, a missing or added fact, a wrong maths word, a sentence a student would not understand when hearing it once, a sentence that sounds like word-for-word English, a jump between written and spoken style, a spelling mistake. Do not change a line that is already good.
+
+For each line with a real problem write exactly:
+FIX 1.3V | the problem in a few English words | the complete corrected {n} line
+If there is no problem at all, write: NO FIX
+The very last line is only the word DONE
+
+'''+'\n'.join(f'{k} EN: {e}\n{k} {lg.upper()}: {d[k]}' for k,e in L)
+def parse_f(R,keys):return {m[0]:(m[1].strip(),m[2].strip()) for m in re.findall(r'FIX\s*(\d+\.(?:N|\d+[VB]))\s*\|([^|\n]*)\|\s*(.+)',clean(R)) if m[0] in keys}
