@@ -5,7 +5,7 @@ permissions: {contents: read}
 jobs:
   t:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 290
     env: {DRIVE_LANE: "${{ secrets.DRIVE_LANE }}"}
     steps:
       - uses: actions/checkout@v4
