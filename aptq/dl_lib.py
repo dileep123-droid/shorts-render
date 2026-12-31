@@ -31,7 +31,7 @@ Find only REAL problems: a wrong meaning, a wrong or missing number or curly bra
 
 For each line with a real problem write exactly:
 FIX 12 | the problem in a few English words | the complete corrected {n} line
-If there is no problem at all, write: NO FIX
+If there is no problem at all, write NO FIX, and on the next line write CHECKED: and one English sentence of 20 to 30 words that names the lines you compared most carefully and why they are right.
 The very last line is only the word DONE
 
 """+'\n'.join(f'{i} EN: {e}\n{i} {it["lg"].upper()}: {c[k]}' for i,(k,e) in enumerate(it['L'],1))
