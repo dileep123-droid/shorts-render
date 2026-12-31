@@ -8,19 +8,16 @@ JS="()=>[...document.querySelectorAll('main img')].filter(e=>e.complete&&e.natur
 put=lambda k,b:S3.put_object(Bucket='drive',Key=CFG['out']+k,Body=b);n=0
 with sync_playwright() as p:
     b=p.chromium.launch(headless=True,args=['--disable-blink-features=AutomationControlled']);c=b.new_context(storage_state=ST,user_agent=CFG.get('ua') or None,viewport={'width':1280,'height':900},locale='en-IN',timezone_id='Asia/Kolkata');P=[]
-    Q=list(CFG['items']);TABS=CFG.get('tabs',3);T0=time.time();err=0
-    def openone(it):
-        global err
+    for it in CFG['items']:
         d=S3.get_object(Bucket='drive',Key=it['img'])['Body'].read();x='png' if d[:4]==b'\x89PNG' else 'webp' if d[8:12]==b'WEBP' else 'jpg';f=f"/tmp/{it['id']}.{x}";open(f,'wb').write(d)
         g=c.new_page();g.set_default_timeout(45000);r={'id':it['id']}
         try:
             g.goto('https://www.meta.ai/',wait_until='domcontentloaded');e=g.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first;e.wait_for(state='visible');time.sleep(3)
             i=g.locator('input[type=file]');r['inputs']=i.count();i.first.set_input_files(f);time.sleep(9);r['thumb']=g.evaluate("()=>[...document.querySelectorAll('img')].filter(e=>/^blob:|scontent|fbcdn/.test(e.src)).length")
-            e.click();g.keyboard.insert_text(it['prompt']);time.sleep(1.5);g.keyboard.press('Enter');time.sleep(4);P.append([it,g,time.time(),r,'',0]);err=0
-        except Exception as z:err+=1;r['err']=type(z).__name__+str(z)[:200];put(it['id']+'.json',json.dumps(r).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read())
-    while (Q or P) and time.time()-T0<CFG.get('min',200)*60:
-        while Q and len(P)<TABS and err<4:openone(Q.pop(0))
-        if err>=4 and not P:break
+            e.click();g.keyboard.insert_text(it['prompt']);time.sleep(1.5);g.keyboard.press('Enter');time.sleep(4);P.append([it,g,time.time(),r,'',0])
+        except Exception as z:r['err']=type(z).__name__+str(z)[:200];put(it['id']+'.json',json.dumps(r).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read())
+    print('asked',len(P),flush=True)
+    while P:
         time.sleep(8)
         for x in P[:]:
             it,g,t,r,old,same=x
@@ -34,4 +31,4 @@ with sync_playwright() as p:
                         try:q=c.request.get(u);put(f"{it['id']}_{j}.img",q.body());r['imgs'].append([w,h])
                         except Exception:pass
                 r.update(text=txt,sec=round(time.time()-t));put(it['id']+'.json',json.dumps(r,ensure_ascii=False).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read());n+=1;P.remove(x);g.close()
-    put('_run_'+CFG.get('name','x')+'.json',json.dumps({'n':n,'left':len(Q)+len(P)}).encode());print('END',n,flush=True);b.close()
+    print('END',n,flush=True);b.close()
