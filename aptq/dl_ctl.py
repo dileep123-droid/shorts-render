@@ -1,7 +1,7 @@
 # controller for text jobs: sends, collects, checks. Texts, state and results live on Google Drive. This log shows counts only.
 import sys,json,time,re,os,collections,gzip,io,urllib.request
 exec(open('drive_only.py',encoding='utf-8').read());from dl_lib import *
-SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG=set(ACS);PQ=lambda a:60;LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
+SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG=set(ACS);PQ=lambda a:40;LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
 W_='s2work/ai_lane/workers/'
 def log(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
 def gh(p,d=None):
@@ -97,6 +97,9 @@ while time.time()-T0<LIMIT:
     flush();tr=time.time()-tr
     if time.time()-lastr>90:
         lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] if (m:=re.search(r'/w(\d+)_',x['display_title'])) and m[1] in ACS}
+        for q in ORDER:   # work that waits at an account without a running worker goes to another account
+            j=J[q]
+            if j['st']=='wait' and j['a'] not in cl and time.time()-j['t']>300:j['st']='new'
     left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
     SEND=[]
