@@ -595,11 +595,13 @@ with sync_playwright() as p:
         except Exception: full = ""
         try: links = [] if it.get("followup") else pg.evaluate("(snip)=>{window.__links=[1]; (" + JS_ANSWER + ")(snip); return window.__links;}", snip(it))
         except Exception: links = []
-        put(it["out"] + "page_full.txt", full); put(it["out"] + "answer.md", ans); put(it["out"] + "links.json", json.dumps(links, ensure_ascii=False), "application/json")
+        LITE = it["name"].startswith(("apt_", "hd"))   # 31 Dec: these jobs need only the answer (fewer Drive writes)
+        put(it["out"] + "answer.md", ans)
+        if not LITE: put(it["out"] + "page_full.txt", full); put(it["out"] + "links.json", json.dumps(links, ensure_ascii=False), "application/json")
         m = re.search(r"Answered with (\d+) sub-?agents", full or "", re.I)
         try:   # every link on the page outside the answer text = the Steps / Sources panel; saved for fact-checking
             src = pg.evaluate(JS_SOURCES)
-            put(it["out"] + "sources.json", json.dumps(src, ensure_ascii=False), "application/json"); r["sources"] = len(src)
+            LITE or put(it["out"] + "sources.json", json.dumps(src, ensure_ascii=False), "application/json"); r["sources"] = len(src)
         except Exception: pass
         r.update({"anchor_links": len(links), "chars": len(ans), "answer_after_min": round((time.time() - it["sent_t"]) / 60, 1),
                   "subagents": int(m.group(1)) if m else 0, "thinking_shown": bool(re.search(r"Show thinking|Thought for", full or ""))})
