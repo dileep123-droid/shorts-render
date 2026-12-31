@@ -1,7 +1,7 @@
 # controller for text jobs: sends, collects, checks. Texts, state and results live on Google Drive. This log shows counts only.
 import sys,json,time,re,os,collections,gzip,io,urllib.request
 exec(open('drive_only.py',encoding='utf-8').read());from apt_lib import *
-SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG={'10','22','11','21'};PQ=lambda a:60 if a in BIG else PER;LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
+SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG=set(ACS);PQ=lambda a:60;LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
 W_='s2work/ai_lane/workers/'
 def log(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
 def gh(p,d=None):
