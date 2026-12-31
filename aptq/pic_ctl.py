@@ -13,7 +13,7 @@ def gh(p,d=None):
 S=LaneS3(None,os.environ['LANE']);OUTF=os.environ['OUTF'];S.tf=time.time()
 def ff(n,fo=None):return S._ex(S.d.files().list(q=f"name='{n}' and trashed=false"+(f" and '{fo}' in parents" if fo else ''),orderBy='modifiedTime desc',pageSize=5,fields='files(id,name)'))['files']
 rd=lambda i:S._ex(S.d.files().get_media(fileId=i));wr=lambda b:MediaIoBaseUpload(io.BytesIO(b),mimetype='application/octet-stream',resumable=False)
-I=json.loads(gzip.decompress(rd(ff('pic_items.json.gz',S.folder)[0]['id'])));SN=f'pic_state_{SH}.json.gz';f=ff(SN,S.folder)
+I=json.loads(gzip.decompress(rd(ff('pic_items.json.gz',S.folder)[0]['id'])));SN=f'pg_state_{SH}.json.gz';f=ff(SN,S.folder)
 Z=json.loads(gzip.decompress(rd(f[0]['id']))) if f else {'jobs':{},'off':{}};SID=f[0]['id'] if f else S._ex(S.d.files().create(body={'name':SN,'parents':[S.folder]},media_body=wr(gzip.compress(json.dumps(Z).encode())),fields='id'))['id'];LS=[0]
 def save(force=False):
     if force or time.time()-LS[0]>90:S._ex(S.d.files().update(fileId=SID,media_body=wr(gzip.compress(json.dumps(Z,ensure_ascii=False).encode()))));LS[0]=time.time()
@@ -47,31 +47,38 @@ def fail(id_,j,why):
 def take(id_,j,R):
     it,_=item(id_);D=Z.setdefault('sum',{})
     def c(k,n=1):D[k]=D.get(k,0)+n
-    O,K=parse(R)
+    P,O,K=parse(R)
     if j['step']=='make':
-        G=[];w=''
+        c('made');w=test_page(P,it)
+        if w:c('bad: '+w);return fail(id_,j,'page: '+w)
+        G=[]
         for n in sorted(O):
-            f=test(O[n],it);c('made');
-            if f:c('bad: '+f);w=f
+            f=test_task(O[n],it,P)
+            if f:c('bad: '+f)
             else:G.append(O[n])
-        if not G or len(G)<2 and j['n']<2:return fail(id_,j,'make: '+(w or 'no task'))
-        j.update(cand=G[:2],step='check',by=j['a'],st='new');return
-    T=j['cand']
-    if not (K or O):return fail(id_,j,'check has no result')
+        if len(G)<2 and j['n']<2:return fail(id_,j,'tasks')
+        j.update(cand={'page':P,'tasks':G[:2]},step='check',by=j['a'],st='new');return
+    C=j['cand'];pg=C['page'];note={}
+    if not K and not P and not O:return fail(id_,j,'check has no result')
+    if P and not test_page(P,it):pg=P;c('page repaired');note['page']=K.get('PAGE',('',''))[1]
+    elif K.get('PAGE',('',))[0]=='OK':c('page agreed')
+    elif K.get('PAGE',('',))[0]=='FIX':return fail(id_,j,'repair of the page not usable')
+    else:return fail(id_,j,'no word about the page')
     G=[]
-    for n,t in enumerate(T,1):
-        if n in O and not test(O[n],it):G.append({**O[n],'fixed':1});c('repaired')
-        elif K.get(n)=='OK':G.append(t);c('agreed')
-        else:c('dropped')
-    if not G:j['step']='make';return fail(id_,j,'nothing left after the check')
-    done(id_,{'id':id_,'src':it['src'],'q':it['q'],'tasks':G,'by':j['by'],'chk':j['a']});j.clear();j.update(st='ok',n=0,t=time.time(),k=len(G))
+    for n,t in enumerate(C['tasks'],1):
+        x=O.get(n)
+        if x and not test_task(x,it,pg):G.append(x);c('task repaired');note[f'task{n}']=K.get(f'TASK{n}',('',''))[1]
+        elif K.get(f'TASK{n}',('',))[0]=='OK' and not test_task(t,it,pg):G.append(t);c('task agreed')
+        else:c('task dropped')
+    db=K.get('SHEET',('',''));c('sheet doubt' if db[0]=='DOUBT' else 'sheet fits')
+    done(id_,{'id':id_,'src':it['src'],'q':it['q'],'page':pg,'tasks':G,'by':j['by'],'chk':j['a'],'note':note,'doubt':db[1] if db[0]=='DOUBT' else ''});j.clear();j.update(st='ok',n=0,t=time.time(),k=len(G))
 IDX={}
 UA=I['ua'];T0=time.time();lastr=lastl=lasts=0;halt=0;cl=set();log('jobs',len(ORDER),'accounts',len(ACS))
 while time.time()-T0<LIMIT:
   try:
     if time.time()-lasts>200:
         lasts=time.time()
-        if ff('pic_STOP',S.folder):log('stop file seen');break
+        if ff('pg_STOP',S.folder):log('stop file seen');break
     S._refresh();tr=time.time();WQ=[q for q in ORDER if J[q]['st']=='wait']
     def rd1(q):   # result and answer of one job, ten jobs at the same time
         try:
@@ -110,7 +117,7 @@ while time.time()-T0<LIMIT:
         while wn[a]<PQ(a) and left:
             q=next((x for x in left[:300] if J[x].get('by')!=a and a not in J[x].get('used',[])),None)   # the checker is always another account
             if not q:break
-            left.remove(q);j=J[q];nm=f"pic_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
+            left.remove(q);j=J[q];nm=f"pg_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
             SEND.append((q,f'{W_}w{a}/inbox/{nm}.json',json.dumps({'name':nm,'prompt':prompt(q,j),'out':f's2work/ai_lane/{nm}/','max_min':50 if a in BIG else 25,'need':'DONE'},ensure_ascii=False)));j.update(st='wait',a=a,nm=nm,t=time.time());wn[a]+=1
     def sd(x):
         try:put(x[1],x[2]);return None
