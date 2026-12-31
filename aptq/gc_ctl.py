@@ -64,8 +64,17 @@ def take(id_,j,R):
     done(id_,dict(id=id_,q=it['q'],a=it['a'],w=it['w'],y=it['y'],steps=j['r']['steps'],pins=j['r']['pins'],code=j['code'],by=j['by'],chk=j['a'],doubt=f));c('finished');j.clear();j.update(st='ok',n=0,t=time.time())
 IDX={};TST={};MAX0=MAXW;ROOM=int(os.environ.get('ROOM','20'));LI=time.time()
 UA=I['ua'];T0=time.time();lastr=lastl=lasts=0;halt=0;cl=set();log('jobs',len(ORDER),'accounts',len(ACS))
+RES=set();LC=0
+def codes():   # finished answers of the agents: only the fact check is left; their open questions (res) are left alone
+    f=ff('gc_codes.json.gz',S.folder)
+    if not f:return
+    C=json.loads(gzip.decompress(rd(f[0]['id'])));RES.clear();RES.update(C['res']);n=0;O=set(ORDER)
+    for i,v in C['code'].items():
+        if i in O and J[i]['st']=='new' and not J[i].get('code'):J[i].update(step='check',code=v['code'],r=v['r'],f=[],nf=99,by='agent',n=0);n+=1
+    log('agents answers taken',n,'kept free',len(RES))
 while time.time()-T0<LIMIT:
   try:
+    if time.time()-LC>600 and not ONLY:codes();LC=time.time()
     if time.time()-lasts>200:
         lasts=time.time()
         if ff('gc_STOP',S.folder):log('stop file seen');break
@@ -107,7 +116,7 @@ while time.time()-T0<LIMIT:
         for q in ORDER:   # work that waits at an account without a running worker goes to another account
             j=J[q]
             if j['st']=='wait' and j['a'] not in cl and time.time()-j['t']>300:j['st']='new'
-    left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
+    left=[q for q in ORDER if J[q]['st']=='new' and (q not in RES or J[q].get('code'))] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
     SEND=[];CAP=max(4,-(-(len(left)+sum(wn.values()))//max(1,min(MAXW,len(free)))))   # equal shares
     for a in sorted(free,key=lambda a:(a not in cl,wn[a])):
