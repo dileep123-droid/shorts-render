@@ -15,11 +15,36 @@ def val(c):
         if isinstance(n,ast.Constant) and not(isinstance(n.value,(int,float)) and abs(n.value)<1e9):raise ValueError('constant')
         if isinstance(n,ast.Call) and getattr(n.func,'id','')=='range' and any(isinstance(a,ast.Constant) and abs(a.value)>200000 for a in n.args):raise ValueError('range')
     return eval(compile(ast.fix_missing_locations(PW().visit(t)),'c','eval'),{'__builtins__':{},'P_':P_,**FN})
+def modval(c):   # (a^b×c)%m with very large powers
+    t=ast.parse(c.strip().strip('`').replace('\u00d7','*').replace('^','**').replace('\u2212','-'),mode='eval').body
+    if not(isinstance(t,ast.BinOp) and isinstance(t.op,ast.Mod)):return None
+    num=lambda n:val(ast.unparse(n).replace('**','^').replace('*','\u00d7'));m=int(num(t.right))
+    def f(n):
+        if isinstance(n,ast.BinOp):
+            if isinstance(n.op,ast.Pow):
+                e=num(n.right)
+                if e!=int(e) or e<0:raise ValueError('power')
+                return pow(f(n.left),int(e),m)
+            o={ast.Mult:lambda a,b:a*b,ast.Add:lambda a,b:a+b,ast.Sub:lambda a,b:a-b}.get(type(n.op))
+            if o:return o(f(n.left),f(n.right))%m
+        if isinstance(n,ast.Call) and getattr(n.func,'id','')=='factorial':
+            k=int(num(n.args[0]));p=1
+            for i in range(2,min(k,5000)+1):p=p*i%m
+            return p
+        x=num(n)
+        if x!=int(x):raise ValueError('not whole')
+        return int(x)%m
+    return f(t.left)
 def clean(R):
     for a,b in(('\u2212','-'),('\u00a0',' '),('\\=','='),('\\*','*'),('\\_','_'),('\\|','|')):R=R.replace(a,b)
     return re.sub(r'\*\*','',R)
 def nums(s):
-    s=s.replace(',','');F=[float(a)/float(b) for a,b in re.findall(r'(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)',s) if float(b)]
+    s=s.replace(',','')
+    X=[]
+    for a,b,c in re.findall(r'(\d+)\.(\d*)\((\d+)\)',s)+[(a,b,re.sub('[\u0304\u0305]','',c)) for a,b,c in re.findall(r'(\d+)\.(\d*?)((?:\d[\u0304\u0305])+)',s)]:
+        k=10**len(b);X.append((-1 if '-'+a in s else 1)*(int(a)+int(b or 0)/k+int(c)/(k*(10**len(c)-1))))   # recurring decimals 0.(6)
+    X+=[float(a or 1)*math.pi/float(b) for a,b in re.findall(r'(\d*)\s*\u03c0\s*/\s*(\d+)',s)]
+    F=X+[float(a)/float(b) for a,b in re.findall(r'(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)',s) if float(b)]
     M=[int(a)+int(b)/int(c) for a,b,c in re.findall(r'(\d+)\s+(\d+)\s*/\s*(\d+)',s) if int(c)]
     Q=[float(a or 1)*math.sqrt(float(b)) for a,b in re.findall(r'(\d+)?\s*\u221a\s*\(?(\d+)\)?',s)];W=[float(a)*math.pi for a in re.findall(r'(\d+(?:\.\d+)?)\s*\u03c0',s)]
     return F+M+Q+W+[float(x) for x in re.findall(r'-?\d+(?:\.\d+)?',s)]
@@ -55,7 +80,7 @@ def sums(t):   # every plain calculation "a × b = c" of the explanation -> the 
             if abs(v-w)>tol+1e-9*abs(v):B.append(f'{e} = {c}')
     return B
 def test_q(q,old):   # -> '' or the fault
-    o=[re.sub(r'\s+',' ',x).strip().lower() for x in q['o'].values()]
+    o=[re.sub(r'\s+',' ',x).strip() for x in q['o'].values()]
     if len(set(o))<4:return 'same options'
     if any(SM(None,q['text'].lower(),x.lower()).ratio()>.93 for x in old):return 'repeated question'
     if re.search(r'https?://|figure below|shown below|given figure|diagram below',q['text'],re.I):return 'needs a picture'
@@ -63,13 +88,17 @@ def test_q(q,old):   # -> '' or the fault
     if sums(q['sol']):return 'a wrong calculation in the explanation'
     c=q['code']
     if re.match(r'none\b',c,re.I):q['calc']=0;return ''
-    try:v=val(c)
+    try:v=modval(c) if '%' in c and ('^' in c or 'factorial' in c) else None
+    except Exception:v=None
+    try:v=val(c) if v is None else v
     except Exception as e:return 'code cannot be read'
     if isinstance(v,bool):q['calc']=0;return '' if v else 'code false'
     v=list(v) if isinstance(v,(list,tuple,set)) else [v]
     if not all(isinstance(x,(int,float)) for x in v):return 'code no number'
     near=lambda n,x:abs(n-x)<=max(.0051 if n!=int(n) else 1e-6,1e-6*abs(x))
-    hit=[k for k,t in q['o'].items() if all(any(near(n,x) for n in nums(t)) for x in v)]
+    rec=lambda t:re.search(r'\d\.\d*(\(\d|\d[\u0304\u0305])',t)
+    hit=[k for k,t in q['o'].items() if all(any(abs(n-x)<1e-9 if rec(t) else near(n,x) for n in nums(t)) for x in v)]
+    if q['ans'] not in hit and not re.search(r'\d',re.sub(r'\bI+\b','',q['o'][q['ans']])) and len(q['o'][q['ans']].split())>=3:q['calc']=0;return ''   # answer in words: the other account decides
     if q['ans'] not in hit:return 'answer is not the calculated value'
     q['calc']=1;q['val']=v;return ''
 LANG={'te':('Telugu','\u0c00-\u0c7f','Everyday spoken Telugu as a friendly teacher in Andhra Pradesh or Telangana speaks. Not bookish (granthika) Telugu.'),'hi':('Hindi','\u0900-\u097f','Everyday spoken Hindi as a friendly teacher in Delhi or Patna speaks. Not Sanskrit-heavy Hindi. Always say "aap".'),'ta':('Tamil','\u0b80-\u0bff','Everyday spoken Tamil (pechu Tamil) as a good Tamil teacher on YouTube speaks, in every line. Never change to written Tamil.'),'kn':('Kannada','\u0c80-\u0cff','Everyday spoken Kannada as a friendly teacher in Bengaluru or Mysuru speaks. Not old literary Kannada.'),'ml':('Malayalam','\u0d00-\u0d7f','Everyday spoken Malayalam as a friendly teacher in Kerala speaks. Not stiff written Malayalam.')}
