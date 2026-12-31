@@ -102,6 +102,18 @@ def test_q(q,old):   # -> '' or the fault
     if q['ans'] not in hit:return 'answer is not the calculated value'
     q['calc']=1;q['val']=v;return ''
 LANG={'te':('Telugu','\u0c00-\u0c7f','Everyday spoken Telugu as a friendly teacher in Andhra Pradesh or Telangana speaks. Not bookish (granthika) Telugu.'),'hi':('Hindi','\u0900-\u097f','Everyday spoken Hindi as a friendly teacher in Delhi or Patna speaks. Not Sanskrit-heavy Hindi. Always say "aap".'),'ta':('Tamil','\u0b80-\u0bff','Everyday spoken Tamil (pechu Tamil) as a good Tamil teacher on YouTube speaks, in every line. Never change to written Tamil.'),'kn':('Kannada','\u0c80-\u0cff','Everyday spoken Kannada as a friendly teacher in Bengaluru or Mysuru speaks. Not old literary Kannada.'),'ml':('Malayalam','\u0d00-\u0d7f','Everyday spoken Malayalam as a friendly teacher in Kerala speaks. Not stiff written Malayalam.')}
+def qlines(Q):   # finished questions -> [(key, english)] ; q.0 question, q.1-4 options, q.5 hint, q.6.. steps, q.8x mistakes
+    O=[]
+    for n,q in enumerate(Q,1):
+        W=lambda t:re.search(r'[A-Za-z]{3,}',t)
+        for i,t in enumerate([x for x in q['text'].split('\n') if x.strip()]):
+            if W(t):O.append((f'{n}.{10+i}B',t.strip()))
+        for i,k in enumerate('ABCD'):
+            if W(q['o'][k]):O.append((f'{n}.{30+i}B',q['o'][k]))
+        O.append((f'{n}.40V',' '.join(q['hint'].split())))
+        for i,t in enumerate(x for x in q['sol'].split('\n') if x.strip()):O.append((f'{n}.{50+i}B',re.sub(r'^\s*Step \d+\s*:\s*','',t).strip()))
+        for i,(k,t) in enumerate(re.findall(r'\b([ABCD])\s*:\s*(.+?)(?=\s*;?\s*\b[ABCD]\s*:|$)',' '.join(q['mis'].split()))):O.append((f'{n}.{80+"ABCD".index(k)}B',t.strip(' ;')))
+    return O
 def lines(txt):   # lesson text -> [(key, english)] ; DRAW, CHECK stay English
     O=[];n=0
     for b in re.split(r'^(?==== )',txt,flags=re.M):
@@ -121,9 +133,11 @@ def parse_t(R,keys):
     return d
 def test_t(L,d,lg):
     F=[];r=LANG[lg][1]
+    qs=any(re.search(r'\.40V$',k) for k,_ in L)
     for k,e in L:
         t=d.get(k)
         if not t:F.append((k,'missing'));continue
+        if qs and len(re.findall(f'[{LANG[lg][1]}]',t))<3 and len(re.findall('[A-Za-z]{3,}',e))>5:F.append((k,'not translated'));continue
         n=len(re.findall(f'[{r}]',t));a=len(re.findall('[A-Za-z]',t))
         if k[-1] in 'VN' and n<max(2,.35*len(e)*.5) and len(e)>12:F.append((k,'not translated'))
         if k[-1]=='B' and sorted(re.findall(r'\d+(?:\.\d+)?',e))!=sorted(re.findall(r'\d+(?:\.\d+)?',t)):F.append((k,'numbers differ'))
@@ -183,7 +197,23 @@ RESULT Q1 | B | OK
 RESULT Q2 | NONE | FAULTY: two options are right
 The very last line is only the word DONE'''
 def parse_s(R):return {int(m[0]):(m[1].upper(),m[2].strip()) for m in re.findall(r'RESULT\s*Q\s*(\d+)\s*\|\s*([ABCD]|NONE)\b[^|\n]*\|\s*(.+)',clean(R),re.I)}
+def p_qtr(it,L,lg):
+    n,_,s=LANG[lg]
+    return f'''Translate practice questions with their hints and explanations from English into {n} for exam students who read them on a phone. Topic: {it['topic']}. Marks: .10B and on = the question, .30B to .33B = the options A to D, .40V = the hint, .50B and on = the steps of the explanation, .80B to .83B = what went wrong in options A to D.
+
+How it must read
+- {s} But question lines and options: clear and exact like a good exam paper in {n}.
+- The student chose a wrong answer and does not know the method. Hint and steps must be very easy: short sentences, everyday words, like a kind teacher at the board. If the English hint uses a strange word (box, walk, chain, flip), say plainly what to do.
+- Say the MEANING, not the English sentence shape. Same respect form everywhere.
+- Maths words that students hear in class (average, percent, speed, profit, ratio) are welcome in {n} letters. No rare bookish words.
+- Every number, sign, unit and formula stays exactly as it is, in digits. Names of people in {n} letters. Letters and code words the question is about, and names A, B, x, P, stay English. In step lines an option is called by its English letter.
+- Every fact and condition stays the same. Add nothing, leave nothing out.
+
+Write one line for every line below, with the same mark, a colon, and the {n} text. Nothing else. After the last line write only the word DONE
+
+'''+'\n'.join(f'{k}: {e}' for k,e in L)
 def p_tr(it,L,lg):
+    if it.get('qs'):return p_qtr(it,L,lg)
     n,_,s=LANG[lg]
     return f'''Translate a spoken maths and reasoning lesson from English into {n}. Students hear the lines marked V once, while the lines marked B stand on the board. Lines marked N are titles. Topic: {it['topic']}.
 
@@ -202,7 +232,8 @@ Write one line for every line below, with the same mark, a colon, and the {n} te
 '''+'\n'.join(f'{k}: {e}' for k,e in L)
 def p_tc(it,L,d,lg):
     n,_,s=LANG[lg]
-    return f'''You are a {n} teacher of maths and reasoning, and {n} is your mother tongue. Below is a spoken lesson, line by line: the English and its {n} translation. Topic: {it['topic']}. Style wanted: {s} Common English words written in {n} letters are fine.
+    what='are practice questions with options, hint and explanation steps, read on a phone' if it.get('qs') else 'is a spoken lesson'
+    return f'''You are a {n} teacher of maths and reasoning, and {n} is your mother tongue. Below {what}, line by line: the English and its {n} translation. Topic: {it['topic']}. Style wanted: {s} Common English words written in {n} letters are fine.
 
 Find only REAL problems: a wrong meaning, a wrong or missing number, a missing or added fact, a wrong maths word, a sentence a student would not understand when hearing it once, a sentence that sounds like word-for-word English, a jump between written and spoken style, a digit where people say a word ("1 name" instead of the {n} word for one), a spelling mistake. Do not change a line that is already good.
 
