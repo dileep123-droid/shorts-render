@@ -1,0 +1,33 @@
+name: pic
+run-name: pic ${{ github.event_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      run_min: {required: false, default: "280"}
+      only: {required: false, default: ""}
+      per: {required: false, default: "12"}
+concurrency: {group: pic, cancel-in-progress: false}
+permissions: {contents: read, actions: write}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          pip install -q google-api-python-client google-auth > /dev/null
+          export HOURS=$(python -c "print(round((${RUN_MIN}-6)/60,3))"); cd aptq && python -u pic_ctl.py
+        env:
+          RUN_MIN: ${{ inputs.run_min || '280' }}
+          ONLY: ${{ inputs.only }}
+          MAXW: "13"
+          PER: ${{ inputs.per || '12' }}
+          SHARD: "123"
+          ACCS: "2 5 7 9 11 13 15 17 19 21 23 25 27 43 45 47 49 52 54 56"
+          LANE: 14QQVZp4WT03xJOYHSLsRJPwv4hG9MYcn
+          OUTF: 1Q-efUf4zN7EYYGOrzvvqMX-jZ6FAsKbq
+          PYTHONUTF8: "1"
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+          GITHUB_TOKEN: ${{ github.token }}
