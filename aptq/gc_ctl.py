@@ -65,6 +65,16 @@ def take(id_,j,R):
 IDX={};TST={};MAX0=MAXW;ROOM=int(os.environ.get('ROOM','20'));LI=time.time()
 UA=I['ua'];T0=time.time();lastr=lastl=lasts=0;halt=0;cl=set();log('jobs',len(ORDER),'accounts',len(ACS))
 RES=set();LC=0
+RT=[q for q in ORDER if J[q].get('code') and J[q].get('f') and J[q]['step']=='make' and J[q]['st'] in('new','aside') and not J[q].get('rep')]   # answers that failed an older test
+def rt(q):
+    try:return q,test(item(q),J[q]['code'])
+    except Exception:return q,None
+n=0
+for q,r in ThreadPoolExecutor(4).map(rt,RT):
+    if r and not r['f']:J[q].update(st='new',step='check',r={k:r[k] for k in('steps','texts','pins')},f=[],nf=99,n=0,by=(J[q].get('used') or [J[q].get('a','')])[-1]);n+=1
+for q in ORDER:
+    if J[q]['st']=='aside':J[q].update(st='new',n=0)
+log('older faults tested again',len(RT),'good now',n)
 def codes():   # finished answers of the agents: only the fact check is left; their open questions (res) are left alone
     f=ff('gc_codes.json.gz',S.folder)
     if not f:return
