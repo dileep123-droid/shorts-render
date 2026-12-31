@@ -13,13 +13,14 @@ The question sentence{'s' if len(it['L'])>1 else ''} now (words in curly bracket
 Q1 with numbers filled in: {it['show']}
 Answer options for it: {' / '.join(it['opts'])}"""
 RUL="""Rules for a new story
-- The sum stays exactly the same: the same facts, the same order of numbers, the same thing asked, the same answer for all numbers. Everything in curly brackets stays letter for letter, the same number of times. No new numbers, no numbers left out.
+- The sum stays exactly the same: the same facts, the same meaning of every number, the same thing asked, the same answer for all numbers. Everything in curly brackets stays letter for letter, the same number of times. No new numbers, no numbers left out.
 - The things that are counted and their units stay the same, because the drawing and the answer options show them. What changes: who does it (Indian first names from all regions, a grandmother, a farmer, a bus driver, a girl from class 6 ...), why it is done (a wedding, a school day, a harvest, a train journey ...), and the shape of the sentence.
 - When a name, a letter or a person of the question also stands in the drawing, in the options or in the other sentences, keep it.
+- Places and objects that the question or the other sentences name (a library, a bridge, a shop ...) stay, because they stand in the drawing. Do not turn them into other places.
 - The story must fit the drawing. Short: at most 1.6 times as long as the question now. Very easy words, clear like a good exam paper. No hint of the answer.
 - Four really different stories, not the same sentence with another name.
 - If the question is pure letters, numbers, shapes or logic where a story would confuse, do not force one: write four other clear and lively ways to ask the same thing.
-- Write each story first in English, then the same story in natural everyday language, never word for word:
+- Write each story first in English, then the same story in natural everyday language, never word for word. The word order must be the normal one of that language, also when numbers or brackets then stand in another order (English '{s} of 10 lilies' is in Telugu '10 లిలీల్లో {s}'):
 """+STY+"""
 - Names of people in the letters of that language. Digits, signs and units as they are."""
 def keys(it):return [f'{k}|{s}|{l}' for k,_ in it['L'] for s in range(1,NS+1) for l in LS]
