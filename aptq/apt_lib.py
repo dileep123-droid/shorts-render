@@ -149,7 +149,7 @@ Rules
 - Everything needed stands in the words of the question. No pictures. If a table is needed, write it inside the question in words, row by row.
 - Exactly one option is right. Four different options. The three wrong ones come from real mistakes. The right option is A, B, C and D about equally often.
 - Real-life numbers and a clean answer. Simple exam English, Indian names, rupees. No brands, no real people.
-- HINT: one or two short sentences. It shows the first small step of the way, so that the student can start alone. It never gives the answer.
+- HINT: one or two short sentences. It shows the first small step of the way, so that the student can start alone. It never gives the answer. A student who has not seen the lesson must understand it: say what to find first in ordinary words. No private names from the METHOD (box, walk, chain, flip, tag), no bare formula.
 - SOLUTION is read by a student who chose a wrong option and does not know this method yet. Explain everything from the beginning, very simply, like a kind teacher at the board, by the METHOD above. 4 to 8 lines, each on its own line, starting with "Step 1:", "Step 2:" and so on. Step 1 says what is given and what is asked. Then one small action in each step: first say in plain words what we do and why, then show the calculation with every number. Never jump over a calculation. Explain a rule or a special word when you use it. The last step says the answer and the letter of the option, and shows a quick check that it is right.
 - Easy words, short sentences. No textbook language, no short forms that were not explained.
 - MISTAKES: for each wrong option one full sentence to the student: what went wrong in the thinking and what to do instead.
