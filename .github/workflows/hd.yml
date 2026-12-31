@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: "12,32,52 * * * *"
 concurrency: {group: hd, cancel-in-progress: false}
-permissions: {contents: read}
+permissions: {contents: read, actions: write}
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -14,7 +14,7 @@ jobs:
         with: {python-version: '3.12'}
       - run: |
           pip install -q google-api-python-client google-auth playwright > /dev/null
-          (sudo apt-get install -y -qq fonts-noto-core > /dev/null 2>&1; python -m playwright install --with-deps chromium > /dev/null 2>&1)
+          (sudo timeout 200 apt-get install -y -qq fonts-noto-core > /dev/null 2>&1; timeout 400 python -m playwright install --with-deps chromium > /dev/null 2>&1)
           python - <<'P'
           import os,json
           from google.oauth2.credentials import Credentials
@@ -29,3 +29,4 @@ jobs:
           HOURS: "4.6"
           PYTHONUTF8: "1"
           DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+          GITHUB_TOKEN: ${{ github.token }}
