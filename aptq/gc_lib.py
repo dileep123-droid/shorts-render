@@ -19,6 +19,7 @@ H.label(c,"text",x,y,{to:[x,y],s:size,a:0..1,col,back}) name on a dark plate, op
 PHY.fall(p,e) 0..1 falling with bounce; PHY.toss(p,x0,y0,x1,y1,h) -> {x,y}; PHY.spring(p); PHY.swing(p,angle); PHY.drive(p); PHY.slide(p); PHY.turn(p,i,n,w) part of the step for thing i of n; PHY.shadow(c,x,y,w,h); PHY.bits(c,x,y,p,{n,k:colour}).
 FX.person(c,x,y,h,who,{act,p,look,mood,flip},ms) feet at x,y, h high; who: man woman boy girl oldman oldwoman farmer farmerwoman teacher student officeman officewoman shopkeeper soldier police doctor engineer mason potter boatman fisherman scientist dancer musician; act: stand walk run point wave hold carry sit think cheer count push pull; mood: happy proud curious surprised sad.
 FX.burst(c,x,y,p,{r}); FX.glint(c,x,y,p,r); FX.dust(c,x,y,p,r); FX.splash(c,x,y,p,{size}); FX.water(c,x,y,w,h,level,ms); FX.river(c,x,y,w,h,ms); FX.rain(c,x,y,w,h,ms); FX.boat(c,x,y,len,ms); FX.train(c,x,y,len,dist,ms); FX.clock(c,x,y,r,hour); FX.arrow(c,x0,y0,x1,y1,p); FX.scale(c,x,y,w,left,right,p).
+Two faults happen often, avoid them: (1) a number that is not finite (NaN) in a canvas call: give every helper all its numbers, clamp values before Math.sqrt and before a radius, never divide by 0, never read past the end of a list; (2) the same i, p, ms must always give the same picture: no let or list outside draw may be changed inside draw.
 Keep the code under 11000 signs.'''
 END='\nDo not make a picture. Write the code in one code block of at most 4 very long lines, no // comments. After it write the word DONE'
 def facts(it):
