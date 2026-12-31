@@ -9,7 +9,7 @@ What makes it good:
 1. A small film about THIS fact: every step has its own large action by the real things of the story. Things fall with gravity and bounce, roll, pour, sail, grow, open, are built, march, burn, flow. Not only fading. Two steps never look alike.
 2. Teach in depth: when, where, who, why, what came of it, as far as the facts below say it. Only these facts, no other dates or numbers.
 3. Rich colours, soft light and shadow, a real Indian place as background, things with volume. Common people: brown skin, daily Indian clothes, use FX.person.
-4. The last step shows the right answer large and complete.
+4. The last step shows the right answer large and complete, with its words in a label.
 5. Labels: only with H.label, at most 5 in one picture, each at a free place, none on another, none over a face. At least 13 px.
 Never draw: the lions of Ashoka or the State Emblem, signs of political parties, logos, the face of a person who really lived (show a framed name plate, a crown, a pen, a spinning wheel or another thing instead), gods as cartoons, blood or dead people. Never draw an own outline of India or of a state: use H.india.
 
