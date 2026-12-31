@@ -1,0 +1,43 @@
+name: vw
+on:
+  workflow_dispatch:
+    inputs:
+      mode: {default: 'test'}
+      parts: {default: '["0"]'}
+      n: {default: '1'}
+      bs: {default: '8'}
+      int8: {default: '0'}
+permissions: {contents: read}
+jobs:
+  run:
+    strategy: {fail-fast: false, matrix: {part: "${{ fromJSON(inputs.parts) }}"}}
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          (sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg libsndfile1 sox) > /dev/null 2>&1 &
+          wget -q -O /tmp/multi.nemo https://objectstore.e2enetworks.net/indicconformer/models/indicconformer_stt_multi_hybrid_rnnt_600m.nemo &
+          pip install -q uv; uv venv -q --python 3.10 /tmp/vn
+          uv pip install -q --python /tmp/vn/bin/python "setuptools<70" wheel Cython packaging "numpy<2" torch==2.4.1 torchaudio==2.4.1
+          uv pip install -q --python /tmp/vn/bin/python --no-build-isolation-package youtokentome "nemo_toolkit[asr] @ git+https://github.com/AI4Bharat/NeMo.git@nemo-v2" "huggingface_hub<0.24" "transformers<4.45" "pytorch-lightning==2.4.0" "lightning==2.4.0" "torchmetrics<1.5" "pyarrow<19" "datasets<3" google-api-python-client google-auth
+          wait; ls -la /tmp/multi.nemo
+          /tmp/vn/bin/python - <<'P'
+          import os,json
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          s=json.loads(os.environ['DRIVE_LANE']);d=build('drive','v3',credentials=Credentials(None,refresh_token=s['refresh_token'],token_uri='https://oauth2.googleapis.com/token',client_id=s['client_id'],client_secret=s['client_secret']),cache_discovery=False)
+          f=d.files().list(q="name='vw_listen.py' and '%s' in parents and trashed=false"%os.environ['FOLDER'],fields='files(id)').execute(num_retries=5)['files'][0]['id'];open('/tmp/listen.py','wb').write(d.files().get_media(fileId=f).execute(num_retries=5))
+          P
+          /tmp/vn/bin/python -u /tmp/listen.py
+        env:
+          FOLDER: 1xVw6X7iAECq3CjgJnIW4NJtfViozNUvK
+          MODE: ${{ inputs.mode }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ inputs.n }}
+          BS: ${{ inputs.bs }}
+          INT8: ${{ inputs.int8 }}
+          HOURS: "5.3"
+          PYTHONUTF8: "1"
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
