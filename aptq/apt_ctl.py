@@ -129,6 +129,9 @@ while time.time()-T0<LIMIT:
     flush();tr=time.time()-tr
     if time.time()-lastr>90:
         lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] if (m:=re.search(r'/w(\d+)_',x['display_title'])) and m[1] in ACS}
+        for q in ORDER:   # work that waits at an account without a running worker goes to another account
+            j=J[q]
+            if j['st']=='wait' and j['a'] not in cl and time.time()-j['t']>300:j['st']='new'
     left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
     SEND=[]
