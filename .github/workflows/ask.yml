@@ -1,0 +1,15 @@
+name: ask
+run-name: ask ${{ inputs.job }}
+on: {workflow_dispatch: {inputs: {job: {required: true}}}}
+permissions: {contents: read}
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: {DRIVE_LANE: "${{ secrets.DRIVE_LANE }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q playwright==1.48.0 google-api-python-client google-auth > /dev/null && python -m playwright install --with-deps chromium > /dev/null 2>&1
+      - run: cd pics && python ask_worker.py "${{ inputs.job }}"
