@@ -18,6 +18,10 @@ Z=json.loads(gzip.decompress(rd(f[0]['id']))) if f else {'jobs':{},'off':{}};SID
 def save(force=False):
     if force or time.time()-LS[0]>90:S._ex(S.d.files().update(fileId=SID,media_body=wr(gzip.compress(json.dumps(Z,ensure_ascii=False).encode()))));LS[0]=time.time()
 J=Z['jobs'];ORDER=[]
+fq=ff('apt_items_q.json.gz',S.folder)   # finished questions to translate
+if fq:
+    q_=json.loads(gzip.decompress(rd(fq[0]['id'])));I['T'].update(q_['T']);I['order']=q_['order']+I['order'] if q_.get('first') else I['order']+q_['order']
+LN=lambda it:[tuple(x) for x in it['L']] if it.get('qs') else lines(it['txt'])
 for k in I['order']:
     if k['s']!=SH or ONLY and not k.get('test'):continue
     ORDER.append(k['id']);J.setdefault(k['id'],{'st':'new','n':0,'step':'make'})
@@ -43,7 +47,7 @@ def prompt(id_,j):
     it,lg=item(id_)
     if lg is None:
         G=j.get('good',[]);return p_make(it,[x['text'] for x in G],10-len(G) if not G else max(3,10-len(G))) if j['step']=='make' else p_solve(it,j['cand'])
-    L=lines(it['txt']);return p_tr(it,L,lg) if j['step']=='make' else p_tc(it,L,j['d'],lg)
+    L=LN(it);return p_tr(it,L,lg) if j['step']=='make' else p_tc(it,L,j['d'],lg)
 def fail(id_,j,why):
     j['n']+=1;j.setdefault('why',[]).append(why[:80]);j['st']='new'
     if j['n']>=6:
@@ -73,7 +77,7 @@ def take(id_,j,R):
         elif j['n']>=6:j['st']='aside';done(id_,{'id':id_,'part':1,'q':G,'drop':j.get('drop',[])})
         else:j['st']='new'
         return
-    L=lines(it['txt']);K=[k for k,_ in L]
+    L=LN(it);K=[k for k,_ in L]
     if j['step']=='make':
         d=parse_t(R,K);F=test_t(L,d,lg);c('t made')
         if any(w=='missing' for _,w in F) or len(F)>max(2,len(L)//8):c('t bad');return fail(id_,j,'translation: '+str(F[:3]))
