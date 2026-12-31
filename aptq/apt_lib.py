@@ -131,16 +131,22 @@ def parse_t(R,keys):
         m=re.match(r'\s*(\d+\.(?:N|\d+[VB]))\s*[:|]\s*(.+)',l)
         if m and m[1] in keys and m[1] not in d:d[m[1]]=m[2].strip()
     return d
+NW={w:n for n,ws in enumerate('zero|one once single first|two twice both double second half pair|three thrice triple third|four fourth quarter|five fifth|six sixth|seven seventh|eight eighth|nine ninth nines|ten tenth|eleven eleventh|twelve twelfth dozen|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty'.split('|')) for w in ws.split()};NW.update(thirty=30,forty=40,fifty=50,sixty=60,seventy=70,eighty=80,ninety=90,hundred=100,thousand=1000,ones=1,twos=2,threes=3,fours=4,fives=5,hourly=1,daily=1)
+def same_n(e,t):   # 31 Dec: "eight years" may become "8 years" in the translation. Every figure of the English line must be there; an extra figure must come from a number word of the English line
+    import collections
+    f=lambda s:collections.Counter(re.findall(r'\d+(?:\.\d+)?',s));E,T=f(e),f(t);w=collections.Counter(str(NW[x]) for x in re.findall('[a-z]+',e.lower()) if x in NW)
+    return not E-T and not (T-E)-w
 def test_t(L,d,lg):
     F=[];r=LANG[lg][1]
     qs=any(re.search(r'\.40V$',k) for k,_ in L)
     for k,e in L:
         t=d.get(k)
         if not t:F.append((k,'missing'));continue
+        if qs and t.strip()==e.strip() and (w:=re.findall('[A-Za-z]+',e)) and set(w)<=set(re.findall('[A-Za-z]+',d.get(k.split('.')[0]+'.10B','')+' '+d.get(k.split('.')[0]+'.50B',''))):continue   # 31 Dec: word puzzles keep their English example words, also in the options
         if qs and len(re.findall(f'[{LANG[lg][1]}]',t))<3 and len(re.findall('[A-Za-z]{3,}',e))>5:F.append((k,'not translated'));continue
         n=len(re.findall(f'[{r}]',t));a=len(re.findall('[A-Za-z]',t))
         if k[-1] in 'VN' and n<max(2,.35*len(e)*.5) and len(e)>12:F.append((k,'not translated'))
-        if k[-1]=='B' and sorted(re.findall(r'\d+(?:\.\d+)?',e))!=sorted(re.findall(r'\d+(?:\.\d+)?',t)):F.append((k,'numbers differ'))
+        if k[-1]=='B' and not same_n(e,t):F.append((k,'numbers differ'))
         if k[-1]=='V' and not .3<len(t)/max(1,len(e))<2.4:F.append((k,'length'))
         o=''.join(x[1] for g,x in LANG.items() if g!=lg)
         if re.search(f'[{o}]',t):F.append((k,'other script'))
@@ -239,7 +245,7 @@ Find only REAL problems: a wrong meaning, a wrong or missing number, a missing o
 
 For each line with a real problem write exactly:
 FIX 1.3V | the problem in a few English words | the complete corrected {n} line
-If there is no problem at all, write: NO FIX
+If there is no problem at all, write NO FIX, and on the next line write CHECKED: and one English sentence of 20 to 30 words that names the lines you compared most carefully and why they are right.
 The very last line is only the word DONE
 
 '''+'\n'.join(f'{k} EN: {e}\n{k} {lg.upper()}: {d[k]}' for k,e in L)
