@@ -1,0 +1,30 @@
+name: reel
+on:
+  workflow_dispatch:
+concurrency: {group: reel, cancel-in-progress: false}
+permissions: {contents: read, actions: write}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          pip install -q google-api-python-client google-auth > /dev/null
+          sudo apt-get update -qq; sudo timeout 300 apt-get install -y -qq ffmpeg fonts-noto-core > /dev/null 2>&1; ffmpeg -version | head -1
+          python - <<'P'
+          import os,json
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          s=json.loads(os.environ['DRIVE_LANE']);d=build('drive','v3',credentials=Credentials(None,refresh_token=s['refresh_token'],token_uri='https://oauth2.googleapis.com/token',client_id=s['client_id'],client_secret=s['client_secret']),cache_discovery=False)
+          f=d.files().list(q="name='reel_bundle.json' and '%s' in parents and trashed=false"%os.environ['LANE'],fields='files(id)').execute(num_retries=5)['files'][0]['id']
+          for n,t in json.loads(d.files().get_media(fileId=f).execute(num_retries=5)).items():open(n,'w',encoding='utf8').write(t)
+          P
+          python -u reel.py
+        env:
+          LANE: 14QQVZp4WT03xJOYHSLsRJPwv4hG9MYcn
+          HOURS: "4.6"
+          PYTHONUTF8: "1"
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+          GITHUB_TOKEN: ${{ github.token }}
