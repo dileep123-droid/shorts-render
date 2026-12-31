@@ -6,7 +6,7 @@ KIT={'BAR':'one whole cut in parts (percent, share, fraction, ratio, profit on a
 'LINE':'number line, ages, temperatures, jumps: label = number (2 to 8 points in the order they are used)',
 'CHAIN':'a calculation in steps or a rule repeated: 1 = 800 x 10% = 80 ; 2 = ...',
 'TABLE':'rows of facts: row name = value, value, value (first item "head = name, name, name")',
-'GROUPS':'equal groups, counting, multiples, remainders: groups = 6 ; in each = 4 ; left over = 2',
+'GROUPS':'equal groups, sharing, multiples, remainders. The first two items are always: groups = 6 ; in each = 4 (then left over = 2 ; all = 26 and others). For more than one way of packing write: boxes of 9 = 4 ; boxes of 12 = 3',
 'BALANCE':'an equation: left = 3x + 5 ; right = 20 ; x = 5',
 'ROAD':'things that move: name = start km, speed km/h, direction (right or left) ; "meet = hours, km" when they meet',
 'WALK':'directions and turns, also when nobody walks (then a compass turns): start = faces north ; 1 = turns right, faces east, goes 20 m ; 2 = turns left, faces north ; ... ; end = 25 m, south-east',
@@ -32,7 +32,7 @@ RULE='''RULES
 - TYPE is one of these, the one that shows WHY the answer is right:
 '''+'\n'.join(f'  {k}: {v}' for k,v in KIT.items())+'''
 - Choose for every question alone the type that shows the idea best: angles of a figure = SHAPE, faces and edges of a solid = SOLID, turns = WALK, a share of a whole = BAR. Never BARS or TABLE only because it is easy. BARS is for amounts whose heights are really compared.
-- SCENE is the place of the question, one word of this list: '''+', '.join(SC)+'''. Take plain when the question has no place. THING is the object counted or moved in the question in 1 to 3 words (mangoes, bus, water tank, letters).
+- SCENE is the place of the question, one word of this list: '''+', '.join(SC)+'''. When the question names no place, choose one where such a thing could happen, another one for every question; plain only for pure letters and numbers. THING is the object counted or moved in the question in 1 to 3 words (mangoes, bus, water tank, letters).
 - Items: 2 to 12, names at most 4 words, exact numbers. Every number is given in the question or follows from it by a correct calculation. Do every calculation yourself.
 - Steps: 2 to 5. Every step is ONE complete, natural, simple English sentence of 6 to 20 words with the, a and an, as a kind teacher speaks, with the calculation in digits. The first step says what is given and what we look for, without the answer. The last step reaches the answer. Every step lights up the item it speaks about, so the steps light up different items.
 - Wrong options: for every wrong option the item to show and ONE complete sentence of 6 to 20 words that says which mistake leads to it and what is missing.
@@ -71,6 +71,16 @@ def test(t,I):
     if t in('BARS','LINE','GRAPH','MIX','GROUPS') and sum(bool(x) for x in v.values())<2:return 'no numbers'
     if t=='CLOCK' and not any(re.search(r'\d{1,2}[:.]\d\d',b) for _,b in I):return 'no time'
     if t=='SHAPE' and sum(bool(re.fullmatch(r'\s*\(?-?[\d.]+\s*,\s*-?[\d.]+\)?\s*',b)) for _,b in I)<1 and not any('radius' in b.lower() for _,b in I):return 'no points'
+    if t=='GROUPS' and not('groups' in v and any(k.startswith('in each') for k in v)) and sum(bool(re.search(r'\b(of|by|every) \d+',k)) for k in v)<2:return 'groups without groups'
+    if t=='SHAPE':
+        import math
+        P=[(a.strip(),nums(b)[:2],[-1 if x.strip().startswith('-') else 1 for x in b.strip('( )').split(',')]) for a,b in I if re.fullmatch(r'\s*\(?-?[\d.]+\s*,\s*-?[\d.]+\)?\s*',b)];Q=[(a.split()[-1],x[0]*g[0],x[1]*g[1]) for a,x,g in P if len(x)==2];N=[q[0] for q in Q]
+        if 3<=len(Q)<=8 and not any('circle' in k for k in v):
+            for a,b in I:
+                m=re.fullmatch(r'angle ([A-Z])',a.strip())
+                if m and m[1] in N and len(nums(b))==1:
+                    j=N.index(m[1]);o,p,q=Q[j],Q[j-1],Q[(j+1)%len(Q)];g=abs(math.degrees(math.atan2(p[2]-o[2],p[1]-o[1])-math.atan2(q[2]-o[2],q[1]-o[1])))%360;g=min(g,360-g)
+                    if abs(g-nums(b)[0])>4 and abs(360-g-nums(b)[0])>4:return 'angle does not fit the points'
     if t=='WALK':
         C=['north','east','south','west'];now=None
         for a,b in I:
