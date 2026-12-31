@@ -25,8 +25,19 @@ END='\nDo not make a picture. Write the code in one code block of at most 4 very
 def facts(it):
     r=f"\nQuestion: {it['q']}\nRight answer: {it['a']}\nWhy: {it['y']}\n"+''.join(f"Wrong answer {n+1}: {w[0]} - {w[1]}\n" for n,w in enumerate(it['w']))
     return r+f"Topic: {it['topic']}\nFacts from the lesson: {it['facts']}\n"
-def p_make(it):return STYLE+facts(it)+END
-def p_fix(it,code,f):return STYLE+facts(it)+'\nThis code was written for it:\n'+code+'\n\nA test found these faults:\n- '+'\n- '.join(f)+'\nRepair exactly these faults and keep everything else that is good. Give the complete code again.'+END
+def sty(it):
+    p=it.get('pic')
+    if not p:return STYLE
+    b=p['box'];s=STYLE.replace('no libraries, no images, no Math.random','no libraries, no Math.random').replace('function draw(c,i,p,ms){...}','function draw(c,i,p,ms,img){...}')
+    return s+f'''
+
+THE PICTURE: a finished real looking picture of "{p['name']}" is given to draw as img. It is {p['w']} wide and {p['h']} high with transparent background; the thing itself fills x {b[0]} to {b[2]} and y {b[1]} to {b[3]} of it, so for standing on the ground its lowest edge y={b[3]} must touch the ground line. Mix it with your code drawing:
+- Wherever {p['name']} is seen, in every step where it belongs, draw it with c.drawImage(img,sx,sy,sw,sh,x,y,w,h), large, never stretched, with a soft shadow under it. NEVER draw this thing by code.
+- Everything else is code: the place around it, people, map, effects, all movement. Move the picture too: it rises stone by stone (clip), falls and bounces, turns a little, one part is shown large, light runs over it.
+- If a step or a wrong answer is about another thing, draw that by code.
+'''+('True places in the picture (x,y in its pixels): '+'; '.join(f"{n} {x},{y}" for n,x,y in p['parts'])+'. A label with a line must point exactly to its place.\n' if p.get('parts') else 'You do not know where small parts lie: give no label lines to parts of it.\n')
+def p_make(it):return sty(it)+facts(it)+END
+def p_fix(it,code,f):return sty(it)+facts(it)+'\nThis code was written for it:\n'+code+'\n\nA test found these faults:\n- '+'\n- '.join(f)+'\nRepair exactly these faults and keep everything else that is good. Give the complete code again.'+END
 def p_check(it,r):
     t=' | '.join(f"{a}: {b}" for a,b in r['steps']);x=' ; '.join(r['texts'][:60]);m=' ; '.join(f"{n} = longitude {a}, latitude {b}" for n,a,b in r['pins'][:14])
     return 'You check a moving explanation of an exam question. Compare it strictly with the facts.'+facts(it)+f"\nTexts of its steps: {t}\nLabels in the pictures: {x}\n"+(f"Places on the map: {m}\n" if m else '')+'''
@@ -48,7 +59,7 @@ def test(it,code):
     s=re.sub(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'','""',code);m=BAN.search(s)
     if m:return dict(f=[f'the word {m[1]} may not be used in the code'],texts=[],steps=[],pins=[])
     d=os.path.dirname(os.path.abspath(__file__))
-    try:p=subprocess.run(['node',os.path.join(d,'test.js')],input=json.dumps(dict(code=code,a=it['a'],w=len(it['w']))),capture_output=True,text=True,encoding='utf8',timeout=60,env={'PATH':os.environ.get('PATH',''),'SYSTEMROOT':os.environ.get('SYSTEMROOT','')});return json.loads(p.stdout)
+    try:p=subprocess.run(['node',os.path.join(d,'test.js')],input=json.dumps(dict(code=code,a=it['a'],w=len(it['w']),pic=it.get('pic'))),capture_output=True,text=True,encoding='utf8',timeout=60,env={'PATH':os.environ.get('PATH',''),'SYSTEMROOT':os.environ.get('SYSTEMROOT','')});return json.loads(p.stdout)
     except Exception as e:return dict(f=['the test could not finish: '+type(e).__name__],texts=[],steps=[],pins=[])
 def faults(R):
     L=re.findall(r'^\W*FAULT\s*\|\s*([^|\n]+?)\s*\|\s*([^\n]+)',R.replace('\\|','|'),re.M)
