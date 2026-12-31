@@ -47,7 +47,12 @@ def prompt(id_,j):
     it,lg=item(id_)
     if lg is None:
         G=j.get('good',[]);return p_make(it,[x['text'] for x in G],10-len(G) if not G else max(3,10-len(G))) if j['step']=='make' else p_solve(it,j['cand'])
-    L=LN(it);return p_tr(it,L,lg) if j['step']=='make' else p_tc(it,L,j['d'],lg)
+    L=LN(it);
+    if j['step']=='make':return p_tr(it,L,lg)
+    if j['n']>=2:   # empty answers before: half of the lines, and a first line to begin with
+        h=len(L)//2;L=L[h:] if j.get('h1') is not None else L[:h]
+        return p_tc(it,L,j['d'],lg).replace('Find only REAL problems','Begin your answer at once with the line: I READ THE LINES\nThen find only REAL problems')
+    return p_tc(it,L,j['d'],lg)
 def fail(id_,j,why):
     j['n']+=1;j.setdefault('why',[]).append(why[:80]);j['st']='new'
     if j['n']>=6:
@@ -84,6 +89,8 @@ def take(id_,j,R):
         j.update(d=d,step='check',by=j['a'],st='new',F=F);return
     X=parse_f(R,K)
     if not X and not re.search(r'NO FIX',R):return fail(id_,j,'check has no result')
+    if j['n']>=2 and j.get('h1') is None:j.update(h1=[[k,*v] for k,v in X.items()],st='new');return
+    X.update({k:(w,t) for k,w,t in j.get('h1') or []})
     d=dict(j['d']);n=0;E=dict(L)
     for k,(w,t) in X.items():
         if not test_t([(k,E[k])],{k:t},lg):d[k]=t;n+=1
