@@ -87,13 +87,13 @@ while time.time()-T0<LIMIT:
         if r:
             s=r.get('state','')
             if s in('started','sent'):
-                if time.time()-j['t']<(75 if j['a'] in BIG else 45)*60:continue
+                if time.time()-j['t']<28*60:continue
                 s='TIMEOUT'
             if s.startswith('DONE'):
                 take(q,j,R);continue
             if re.search(r'LOGGED|CHECKPOINT|NO PROMPT BOX|account stop|limit/login',s):Z['off'][j['a']]=time.time()+9e8;j['st']='new';log('account',j['a'],s[:40],'- switched off');continue
             j.setdefault('used',[]).append(j['a']);fail(q,j,s)
-        elif time.time()-j['t']>70*60:fail(q,j,'no answer from the worker')
+        elif time.time()-j['t']>32*60:fail(q,j,'no answer from the worker')
     flush();tr=time.time()-tr
     if time.time()-lastr>90:
         lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] if (m:=re.search(r'/w(\d+)_',x['display_title'])) and m[1] in ACS}
@@ -102,14 +102,14 @@ while time.time()-T0<LIMIT:
             if j['st']=='wait' and j['a'] not in cl and time.time()-j['t']>300:j['st']='new'
     left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
-    SEND=[]
-    for a in sorted(free,key=lambda a:wn[a]):
+    SEND=[];CAP=max(4,-(-(len(left)+sum(wn.values()))//max(1,min(MAXW,len(free)))))   # equal shares
+    for a in sorted(free,key=lambda a:(a not in cl,wn[a])):
         if not left:break
         if a not in cl:
             if len(cl)>=MAXW:continue
             n=f"w{a}_{time.strftime('%d%H%M%S')}";kk=W_+n+'.json'
             put(kk,json.dumps({'name':n,'session':f's2work/meta_tunnel/session_{a}.json','ua':UA.get(a),'tabs':PER,'dir':f'{W_}w{a}/','race':False,'lane':'drive','folder':S.folder,'idle_min':25,'max_min':270,'hard_min':290}));gh('/actions/workflows/meta_worker.yml/dispatches',{'ref':'main','inputs':{'job':kk}});cl.add(a);log('worker started');time.sleep(1)
-        while wn[a]<PQ(a) and left:
+        while wn[a]<min(PQ(a),CAP) and left:
             q=next((x for x in left[:300] if J[x].get('by')!=a and a not in J[x].get('used',[])),None)   # the checker is always another account
             if not q:break
             left.remove(q);j=J[q];nm=f"dl_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
