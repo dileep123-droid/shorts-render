@@ -24,7 +24,7 @@ for k in I['order']:
 S.idx={};S.t=min([j['t'] for j in J.values() if j['st']=='wait']+[time.time()])-120
 put=lambda k,b:S.put_object(Bucket='drive',Key=k,Body=b if isinstance(b,bytes) else b.encode());get=lambda k:S.get_object(Bucket='drive',Key=k)['Body'].read().decode('utf8','ignore')
 from concurrent.futures import ThreadPoolExecutor
-TP=ThreadPoolExecutor(10);PEND={}
+SEENR={};TP=ThreadPoolExecutor(10);PEND={}
 def done(id_,o):PEND[id_]=json.loads(json.dumps(o))   # uploaded together by flush(); the state is saved only after that
 def flush():
     def one(k):
@@ -97,7 +97,10 @@ while time.time()-T0<LIMIT:
         try:
             nm=J[q]['nm'];f=S._find(f's2work/ai_lane/{nm}/result.json',False)
             if not f:return q,None,''
+            c=SEENR.get(nm);mt=f.get('modifiedTime')
+            if c and mt and c[0]==mt:return q,c[1],''   # unchanged since the last look: not asked again (saves most of the Drive calls)
             r=json.loads(rd(f['id']));R=''
+            if str(r.get('state','')) in('started','sent') and mt:SEENR[nm]=(mt,r)
             if str(r.get('state','')).startswith('DONE'):
                 f=S._find(f's2work/ai_lane/{nm}/answer.md',False);R=rd(f['id']).decode('utf8','ignore') if f else ''
                 if not f and time.time()-J[q]['t']<60*60:return q,None,''   # the answer is not in the list yet
