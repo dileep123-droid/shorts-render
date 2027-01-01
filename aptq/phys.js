@@ -42,3 +42,6 @@ const P={
  // shadow on the floor: smaller and lighter while the thing is h px above it
  shadow(c,x,y,w,h=0){const q=1/(1+max(0,h)/70);c.save();c.globalAlpha*=.36*q;c.fillStyle='#120818';c.beginPath();c.ellipse(x,y,max(1,w*(.55+.45*q)),max(1,w*.17*q),0,0,2*PI);c.fill();c.restore()},rnd,cl};
 return P})();
+
+// Meta sometimes writes FX.name for a PHY helper (or the other way round): both names work
+if(typeof FX!=='undefined'){for(const k in PHY)if(!(k in FX))FX[k]=PHY[k];for(const k in FX)if(!(k in PHY))PHY[k]=FX[k]}
