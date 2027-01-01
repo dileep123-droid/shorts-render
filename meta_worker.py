@@ -151,6 +151,11 @@ def whole_piece(t, tail):   # 28 Dec: "FAULT | NONE / FLOW | 9 / DONE" was a com
         g = re.sub(r"^\s*(Today\s*)*(Show thinking\s*)?", "", g).strip(); g = re.sub(r"(\n\s*Today)+\s*$", "", g).strip()
         if 4 <= len(g) <= 1200 and re.search(r"(?:^|\n)[\s*_#]*DONE[\s*_.!]*$", g) and tail not in " ".join(g.split()): return g
     return ""
+def short_line(it, ans):   # 2 Jan 2027: "NO FIX ... exactly. DONE" in ONE line was a complete answer, but it held a tab 50 min and was thrown away. The block must carry Meta's own "Show thinking", so it can never be our order
+    if it.get("need") != "DONE" or it.get("kind") == "clip" or it.get("followup") or len(ans or "") > 1200: return ""
+    m = re.match(r"^\s*(?:Today\s*)*Show thinking\s*([\s\S]*?)\s*$", ans or "")
+    g = m[1].strip() if m else ""
+    return g if len(g) >= 4 and re.search(r"\bDONE[\s*_.!]*$", g) and "Could you please reply" not in g else ""
 def short_done(pg, it, busy):   # 17 Dec: a short complete answer ("NOTHING / DONE", one corrected line) was held until max_min, or the chat title was saved instead of it
     if busy or it.get("need") != "DONE" or it.get("kind") == "clip": return ""
     try: return whole_piece(pg.evaluate(JS_AFTER, [fu_head(it), fu_tail(it), fu_len(it)]), fu_tail(it))
@@ -705,7 +710,7 @@ with sync_playwright() as p:
             except Exception: ans, busy = "", True
             a0, b0 = first[it["name"]]; n, prev = len(ans), it.get("prev_len", -1)
             stable = (n > 200 or fu_done(it, ans) or ("\U0001F4CE" in ans and n >= 10)) and n == len(a0) and not busy and not b0   # 22 Dec: a voice reply = file chip + a few words (<200 chars) was never 'stable' -> waited max_min (15-90 min)   # owner 28 Nov 21:00 faster: two identical reads 15 s apart (was: also the previous pass)
-            sd = "" if stable or n > 1200 else short_done(pg, it, busy or b0)
+            sd = "" if stable or n > 1200 else short_done(pg, it, busy or b0) or ("" if busy or b0 else short_line(it, ans))
             if sd:
                 if it.get("sd") == sd: ans = sd; n = len(sd); stable = True; it["short_done"] = True   # the same text in two looks
                 else: it["sd"] = sd; it["next_check"] = time.time() + 5
@@ -734,7 +739,7 @@ with sync_playwright() as p:
             if it.get("nudged") and not stable and time.time() - it["nudged"] < 8 * 60 and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
             if not stable and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):   # last look before giving up: a complete short answer counts
-                sd2 = short_done(pg, it, False)
+                sd2 = short_done(pg, it, False) or short_line(it, ans)
                 if sd2: ans = sd2; stable = True; it["short_done"] = True
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
