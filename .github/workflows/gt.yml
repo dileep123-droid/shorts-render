@@ -26,7 +26,7 @@ jobs:
           PER: ${{ inputs.per || '12' }}
           SHARD: "123"
           ACCS: "19 21 13 14 20 23 24 2"
-          LANE: 14QQVZp4WT03xJOYHSLsRJPwv4hG9MYcn
+          LANE: 1YydulDOpkKJodlPlL3KEziEZ50CkK4HG
           OUTF: 1-kqZWcojJb0M5GglkVJfxXDWhMXu5Eer
           PYTHONUTF8: "1"
           DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
