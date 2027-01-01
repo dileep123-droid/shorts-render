@@ -1,0 +1,33 @@
+name: mt
+run-name: mt ${{ github.event_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      run_min: {required: false, default: "280"}
+      only: {required: false, default: ""}
+      per: {required: false, default: "12"}
+concurrency: {group: mt, cancel-in-progress: false}
+permissions: {contents: read, actions: write}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          pip install -q google-api-python-client google-auth > /dev/null
+          export HOURS=$(python -c "print(round((${RUN_MIN}-6)/60,3))"); cd aptq && python -u mt_ctl.py
+        env:
+          RUN_MIN: ${{ inputs.run_min || '280' }}
+          ONLY: ${{ inputs.only }}
+          MAXW: "3"
+          PER: ${{ inputs.per || '12' }}
+          SHARD: "123"
+          ACCS: "13 24 9"
+          LANE: 1YydulDOpkKJodlPlL3KEziEZ50CkK4HG
+          OUTF: 1QZURvW0M_4P6LnQOYvaH8AhRL52LY_Xf
+          PYTHONUTF8: "1"
+          DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
+          GITHUB_TOKEN: ${{ github.token }}
