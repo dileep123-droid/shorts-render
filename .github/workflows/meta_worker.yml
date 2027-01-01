@@ -27,4 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install -q playwright==1.48.0 google-api-python-client google-auth > /dev/null && python -m playwright install --with-deps chromium > /dev/null 2>&1
-      - run: python meta_worker.py "${{ inputs.job }}"
+      - env: {JOBS: "${{ inputs.job }}"}
+        run: |
+          k=0   # several accounts in one place: each with its own program copy and temp folder
+          for j in ${JOBS//,/ }; do k=$((k+1)); mkdir -p /tmp/p$k; sed "s#/tmp/#/tmp/p$k/#g" meta_worker.py > mw_$k.py; python mw_$k.py "$j" & sleep 5; done; wait
