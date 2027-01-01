@@ -45,10 +45,39 @@ def parse_m(R,L):
 def parse_c(R,L):
     R=clean(R);return {L[int(a)-1][0]:(b.strip(),c.strip()) for a,b,c in re.findall(r'FIX\s*(\d+)\s*\|([^|\n]*)\|\s*(.+)',R) if 1<=int(a)<=len(L)},bool(re.search(r'NO FIX|FIX\s*\d+\s*\|',R))
 dg=lambda s:sorted(re.findall(r'\d+(?:\.\d+)?',re.sub(r'\{\w+\}','',s)))
+_U={w:i for i,w in enumerate('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split())}
+_U.update({w:(i+2)*10 for i,w in enumerate('twenty thirty forty fifty sixty seventy eighty ninety'.split())})
+_U.update(dict(first=1,second=2,third=3,fifth=5,eighth=8,ninth=9,twelfth=12,half=2,double=2,twice=2,once=1,single=1,both=2,dozen=12,quarter=4));_U.update({w+'th':v for w,v in list(_U.items()) if w in('four','six','seven','ten','eleven','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen')});_U.update({w[:-1]+'ieth':v for w,v in list(_U.items()) if w.endswith('ty')})
+_M=dict(hundred=100,thousand=1000,lakh=10**5,lakhs=10**5,million=10**6,crore=10**7,crores=10**7,billion=10**9,hundreds=100,thousands=1000,hundredth=100)
+def word_numbers(e):   # every value that the number words of a sentence can mean: "eighty-four" -> 84, "two hundred and six" -> 206, "nineteen forty-seven" -> 1947
+    V=set();W=re.findall('[a-z]+|[0-9.,]+',e.lower())
+    for i in range(len(W)):
+        tot=cur=0;n=0;pair=None
+        for w in W[i:i+10]:
+            if w in _U:
+                v=_U[w]
+                if n and cur%100>=10 and v>=10 and cur<100:pair=cur*100+v;V.add(pair)
+                elif pair is not None and v<10:V.add(pair+v)
+                cur+=v
+            elif re.fullmatch(r'[0-9][0-9.,]*',w) and not n:
+                try:cur=float(w.replace(',','').rstrip('.'))
+                except ValueError:break
+            elif w in _M:
+                cur=(cur or 1)*_M[w]
+                if _M[w]>=1000:tot+=cur;cur=0
+            elif w in('and','a') and n:continue
+            else:break
+            n+=1;V.add(float(tot+cur));V.add(float(cur))
+    return V
+def same_numbers(e,t):   # digits of the English must all be there; more digits only when a number word of the English has that value
+    import collections
+    q=lambda s:collections.Counter(float(x.replace(',','')) for x in re.findall(r'\d+(?:,\d+)*(?:\.\d+)?',re.sub(r'\{\w+\}','',s)))
+    a,b=q(e),q(t);miss=a-b;more=b-a;V={float(v) for v in word_numbers(e)}
+    return not miss and all(x in V for x in more)
 def fault(e,t,lg):
     if not t:return 'missing'
     if sorted(re.findall(r'\{\w+\}',e))!=sorted(re.findall(r'\{\w+\}',t)):return 'brackets'
-    if dg(e)!=dg(t):return 'numbers'
+    if not same_numbers(e,t):return 'numbers'
     if re.search('['+''.join(x[1] for g,x in LANG.items() if g!=lg)+']',t):return 'other script'
     w=re.findall('[A-Za-z]{4,}',re.sub(r'\{\w+\}','',e))
     if len(w)>1 and len(re.findall(f'[{LANG[lg][1]}]',t))<3:return 'not translated'
