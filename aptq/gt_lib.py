@@ -74,10 +74,22 @@ def same_numbers(e,t):   # digits of the English must all be there; more digits 
     q=lambda s:collections.Counter(float(x.replace(',','')) for x in re.findall(r'\d+(?:,\d+)*(?:\.\d+)?',re.sub(r'\{\w+\}','',s)))
     a,b=q(e),q(t);miss=a-b;more=b-a;V={float(v) for v in word_numbers(e)}
     return not miss and all(x in V for x in more)
+MIL=dict(te='మిలియ',hi='मिलिय',ta='மில்லிய',kn='ಮಿಲಿಯ',ml='മില്യ|മില്ല്യ|മിലിയ|ദശലക്ഷ')
+BIL=dict(te='బిలియ',hi='बिलिय|अरब',ta='பில்லிய',kn='ಬಿಲಿಯ',ml='ബില്യ|ബില്ല്യ|ബിലിയ')
+LAK=dict(te='లక్ష',hi='लाख',ta='லட்ச|இலட்ச',kn='ಲಕ್ಷ',ml='ലക്ഷ')
+TEN=dict(te='పది లక్ష|పదుల లక్ష|దశలక్ష|పదిలక్ష',hi='दस लाख|दसियों लाख|दसों लाख',ta='பத்து லட்ச|பல பத்து|பத்துலட்ச|பத்து இலட்ச',kn='ಹತ್ತು ಲಕ್ಷ|ಹತ್ತಾರು ಲಕ್ಷ|ದಶಲಕ್ಷ',ml='പത്ത് ലക്ഷ|പത്തു ലക്ഷ|പത്തുലക്ഷ|ദശലക്ഷ')
+def units(e,t,lg):   # 3 million is not 3 lakh; millions are not lakhs; a word left in English is no translation
+    l=e.lower()
+    for w,D in(('million',MIL),('billion',BIL)):
+        if re.search(r'\d[\d,.]*[ -]'+w,l) and not re.search(D[lg]+'|'+w,t,re.I):return 'unit '+w
+    if re.search(r'\bmillions\b',l) and not re.search(r'\blakhs?\b',l) and re.search(LAK[lg],t) and not re.search(MIL[lg]+'|'+TEN[lg],t):return 'unit millions'
+    if re.search(r'\b[A-Za-z]?[a-z]{3,}\b',re.sub(r'\{\w+\}','',e)) and not re.search('['+LANG[lg][1]+']',t):return 'not translated'
+    return ''
 def fault(e,t,lg):
     if not t:return 'missing'
     if sorted(re.findall(r'\{\w+\}',e))!=sorted(re.findall(r'\{\w+\}',t)):return 'brackets'
     if not same_numbers(e,t):return 'numbers'
+    if u:=units(e,t,lg):return u
     if re.search('['+''.join(x[1] for g,x in LANG.items() if g!=lg)+']',t):return 'other script'
     w=re.findall('[A-Za-z]{4,}',re.sub(r'\{\w+\}','',e))
     if len(w)>1 and len(re.findall(f'[{LANG[lg][1]}]',t))<3:return 'not translated'
