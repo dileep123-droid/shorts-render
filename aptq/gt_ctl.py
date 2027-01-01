@@ -117,8 +117,8 @@ while time.time()-T0<LIMIT:
             if not q:break
             left.remove(q);j=J[q];nm=f"gt_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
             SEND.append((q,f'{W_}w{a}/inbox/{nm}.json',json.dumps({'name':nm,'prompt':prompt(q,j),'out':f's2work/ai_lane/{nm}/','max_min':50 if a in BIG else 25,'need':'DONE'},ensure_ascii=False)));j.update(st='wait',a=a,nm=nm,t=time.time());wn[a]+=1
-    for i in range(0,len(NEWW),2):   # 1 Jan 2027: two accounts share one GitHub place
-        gh('/actions/workflows/meta_worker.yml/dispatches',{'ref':'main','inputs':{'job':','.join(NEWW[i:i+2])}});log('place started with',len(NEWW[i:i+2]),'accounts');time.sleep(1)
+    for i in range(0,len(NEWW),1):   # 1 Jan 2027: two accounts share one GitHub place
+        gh('/actions/workflows/meta_worker.yml/dispatches',{'ref':'main','inputs':{'job':','.join(NEWW[i:i+1])}});log('place started with',len(NEWW[i:i+1]),'accounts');time.sleep(1)
     def sd(x):
         try:put(x[1],x[2]);return None
         except Exception as e:log('retry send',type(e).__name__);return x[0]
