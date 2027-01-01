@@ -111,7 +111,7 @@ def fault(e,t,lg):
     if not same_numbers(e,t):return 'numbers'
     if u:=units(e,t,lg):return u
     if re.search('['+''.join(x[1] for g,x in LANG.items() if g!=lg)+']',t):return 'other script'
-    w=re.findall('[A-Za-z]{4,}',re.sub(r'\{\w+\}','',e))
+    w=re.findall('[A-Za-z]{4,}',re.sub(r'\{\w+\}','',e));w=[x for x in w if not x.isupper()]   # puzzle words like SODLIER stay English
     if len(w)>1 and len(re.findall(f'[{LANG[lg][1]}]',t))<3:return 'not translated'
     if len(t)>2.6*len(e)+12:return 'length'
     return ''
