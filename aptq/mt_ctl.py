@@ -45,7 +45,7 @@ def fail(id_,j,why):
     if j['n']>=6:
         j['st']='aside'
 def take(id_,j,R):
-    it=item(id_);L=it['L'];D=Z.setdefault('sum',{})
+    it=item(id_);L=it['L'];D=Z.setdefault('sum',{});words_ok(it['topic'])
     def c(k,n=1):D[k]=D.get(k,0)+n
     if j['step']=='make':
         d=parse_m(R,L);old=j.get('part') or {}
