@@ -716,7 +716,7 @@ with sync_playwright() as p:
             if stable and it.get("need") and it["need"] not in ans[-600:] and time.time() - it["sent_t"] < 60 * it.get("max_min", 15): stable = False   # 7 Dec: long Thinking answers were saved mid-thought -> wait for the end marker (e.g. DONE)
             it["prev_len"] = n
             # owner 28 Nov 17:20: Meta sometimes shows only the spinning logo and never answers -> ask once more IN THE SAME CHAT before giving up
-            if not stable and not sd and n < 50 and not it.get("nudged") and time.time() - it["sent_t"] > nudge_at(it):   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
+            if not stable and not sd and n < 50 and (time.time() - it["sent_t"] > nudge_at(it) if not it.get("nudged") else it.get("asks", 1) < 3 and time.time() - it["nudged"] > 200):   # 1 Jan: up to 3 times;   # owner 28 Nov 18:13: a short follow-up makes Meta answer at once (spinner counts as busy, so no busy check)
                 try:
                     ed = pg.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first
                     ed.click(); time.sleep(0.8); pg.keyboard.insert_text("Could you please reply"); time.sleep(1.5)
@@ -726,10 +726,10 @@ with sync_playwright() as p:
                             if not pg.evaluate(JS_SEND): pg.keyboard.press("Enter")
                         except Exception: pg.keyboard.press("Enter")
                         time.sleep(4)
-                        try: sent = pg.evaluate("()=>[...document.querySelectorAll('div,span,p')].some(e=>e.children.length==0 && (e.innerText||'').trim()==='Could you please reply')")
+                        try: sent = pg.evaluate("()=>[...document.querySelectorAll('div,span,p')].filter(e=>e.children.length==0 && (e.innerText||'').trim()==='Could you please reply').length") > it.get("asks", 0)
                         except Exception: sent = False
                         if sent: break
-                    PT["nudges"] += 1; it["nudged"] = time.time(); R[it["name"]]["nudged"] = "sent" if sent else "typed, not confirmed"; log(it["name"], "NUDGED", "sent" if sent else "NOT CONFIRMED")
+                    PT["nudges"] += 1; it["asks"] = it.get("asks", 0) + 1; it["nudged"] = time.time(); R[it["name"]]["nudged"] = "sent" if sent else "typed, not confirmed"; log(it["name"], "NUDGED", "sent" if sent else "NOT CONFIRMED")
                 except Exception as e: log(it["name"], "nudge failed", type(e).__name__)
             if it.get("nudged") and not stable and time.time() - it["nudged"] < 8 * 60 and time.time() - it["sent_t"] > 60 * it.get("max_min", 15):
                 close(pg); continue   # give the re-asked chat up to 8 more minutes
