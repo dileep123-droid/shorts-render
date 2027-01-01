@@ -21,6 +21,14 @@ J=Z['jobs'];ORDER=[]
 for k in I['order']:
     if k['s']!=SH or ONLY and not k.get('test'):continue
     ORDER.append(k['id']);J.setdefault(k['id'],{'st':'new','n':0,'step':'make'})
+HAVE=set();_t=None   # finished files of ALL lists: never make an answer twice
+while 1:
+    _r=S._ex(S.d.files().list(q=f"'{OUTF}' in parents and trashed=false",pageSize=1000,pageToken=_t,fields='nextPageToken,files(name)'));HAVE|={x['name'][3:-5] for x in _r['files']};_t=_r.get('nextPageToken')
+    if not _t:break
+_n=0
+for k in ORDER:
+    if k in HAVE and J[k]['st']!='ok':J[k]={'st':'ok','n':0,'step':'make','else':1};_n+=1
+print('finished in another list',_n,'really open',sum(J[k]['st']!='ok' for k in ORDER),flush=True)
 S.idx={};S.t=min([j['t'] for j in J.values() if j['st']=='wait']+[time.time()])-120
 put=lambda k,b:S.put_object(Bucket='drive',Key=k,Body=b if isinstance(b,bytes) else b.encode());get=lambda k:S.get_object(Bucket='drive',Key=k)['Body'].read().decode('utf8','ignore')
 from concurrent.futures import ThreadPoolExecutor
