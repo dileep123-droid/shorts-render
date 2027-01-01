@@ -29,6 +29,14 @@ def sty(it):
     p=it.get('pic')
     if not p:return STYLE
     b=p['box'];s=STYLE.replace('no libraries, no images, no Math.random','no libraries, no Math.random').replace('function draw(c,i,p,ms){...}','function draw(c,i,p,ms,img){...}')
+    lab=('True places in the picture (x,y in its pixels): '+'; '.join(f"{n} {x},{y}" for n,x,y in p['parts'])+'. A label with a line must point exactly to its place.\n' if p.get('parts') else 'You do not know where small parts lie: give no label lines to parts of it.\n')
+    if p.get('scene'):return s+f'''
+
+THE PICTURE: a finished real looking photo of "{p['name']}" is given to draw as img. It is {p['w']} wide and {p['h']} high, a whole scene without transparent places. Mix it with your code drawing:
+- Show it in two or three steps where the real place or thing helps most, with c.drawImage(img,sx,sy,sw,sh,x,y,w,h), never stretched: once as the full place behind the action with a slow camera move (the source rectangle moves or grows a little), or inside a round or framed window that opens, or one part of it large.
+- Work on top of it with code so that it lives: arrows, light, a ring round the important place, falling rain, flowing water, a person from behind, numbers, labels on a light plate so that they can be read.
+- The other steps and the wrong answers are code drawings. NEVER draw the same scene by code next to the photo.
+'''+lab
     return s+f'''
 
 THE PICTURE: a finished real looking picture of "{p['name']}" is given to draw as img. It is {p['w']} wide and {p['h']} high with transparent background; the thing itself fills x {b[0]} to {b[2]} and y {b[1]} to {b[3]} of it, so for standing on the ground its lowest edge y={b[3]} must touch the ground line. Mix it with your code drawing:
