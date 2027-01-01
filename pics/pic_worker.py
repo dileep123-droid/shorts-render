@@ -2,7 +2,9 @@
 import json,os,sys,time,re
 sys.excepthook=lambda t,v,b:print('worker error',t.__name__,flush=True)
 exec(open('drive_only.py',encoding='utf-8').read())
-CFG=json.loads(boot_get(sys.argv[1]));S3=LaneS3(None,CFG['folder']);ST='/tmp/s.json';open(ST,'wb').write(S3.get_object(Bucket='drive',Key=CFG['session'])['Body'].read())
+CFG=json.loads(boot_get(sys.argv[1]));
+if CFG.get('close'):exec(compile(open('pic_worker2.py',encoding='utf-8').read(),'w2','exec'));sys.exit()
+S3=LaneS3(None,CFG['folder']);ST='/tmp/s.json';open(ST,'wb').write(S3.get_object(Bucket='drive',Key=CFG['session'])['Body'].read())
 from playwright.sync_api import sync_playwright
 JS="()=>[...document.querySelectorAll('main img')].filter(e=>e.complete&&e.naturalWidth>=300&&!/^data:/.test(e.src)).map(e=>[e.currentSrc||e.src,e.naturalWidth,e.naturalHeight])"
 LIM=re.compile(r"you(.?ve)? (have )?reached (your|the) [\w ]{0,20}limit|wait until tomorrow|come back tomorrow|try again tomorrow|temporarily (blocked|restricted)",re.I);BUSY=re.compile(r"(couldn.t|could not|can.t|unable to) (be )?(made|create|make|generate)[^.]{0,60}(right now|at the moment)|try again later",re.I);LOG=re.compile(r'log in to continue|continue with facebook|confirm (it.s )?you',re.I)
