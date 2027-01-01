@@ -781,6 +781,24 @@ with sync_playwright() as p:
             if not it.get("chat") and R[it["name"]]["state"] == "started": set_state(it, "NOT STARTED (account stop: " + STOP["v"] + ")")
         return bool(got)
 
+    def guard(fn, *a):
+        """1 Jan 2027: one slow page (TimeoutError) ended the whole worker and lost 30-60 open chats. Now: close the pages, keep the chats, go on."""
+        try: return fn(*a)
+        except Exception as e:
+            GE["n"] += 1; tb_ = e.__traceback__; ln_ = []
+            while tb_: ln_.append(tb_.tb_lineno); tb_ = tb_.tb_next
+            log("page problem, worker goes on", type(e).__name__, "line", ln_[:4], "time", GE["n"])
+            if GE["n"] > 40 or "closed" in str(e).lower(): raise
+            for q_ in list(ctx.pages):
+                try: q_.close()
+                except Exception: pass
+            for it in list(ITEMS.values()):
+                if fn is claim_send and not it.get("finished") and not it.get("chat"):
+                    try: set_state(it, "NOT SENT (page problem)")
+                    except Exception: pass
+                elif not it.get("finished") and it.get("next_check", 0) < time.time(): it["next_check"] = time.time() + 20
+            return True
+    GE = {"n": 0}
     log("worker", CFG.get("name"), "account", ACCOUNT, "tabs", TABS); heartbeat({"phase": "start"})
     last_collect = 0; last_act = time.time(); IDLE = 60 * CFG.get("idle_min", 20)
     kidn = 0
@@ -788,7 +806,7 @@ with sync_playwright() as p:
         if KID is not None and KID.poll() is not None and kidn < 6 and not STOP["v"] and claiming():   # 1 Jan 2027: a crashed second hand stayed away for hours (accounts 1, 22, 23: half speed)
             kidn += 1; KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"}); log("second hand started again", kidn)
         t_ = time.time()
-        if claim_send(): last_act = time.time()
+        if guard(claim_send): last_act = time.time()
         PT["send"] += time.time() - t_
         if STOP["v"]: break
         now_ = time.time()   # 30 Nov owner 'faster': Meta answers in ~2-3 min -> first look after 90 s, re-look every 45 s, oldest first, 2 groups per pass
@@ -797,9 +815,9 @@ with sync_playwright() as p:
         if due and time.time() - last_collect > 10:
             last_collect = time.time()
             for i in range(0, min(len(due), 3 * TABS), TABS):
-                t_ = time.time(); collect_group(due[i:i + TABS]); PT["look"] += time.time() - t_; PT["looks"] += len(due[i:i + TABS])
+                t_ = time.time(); guard(collect_group, due[i:i + TABS]); PT["look"] += time.time() - t_; PT["looks"] += len(due[i:i + TABS])
                 if STOP["v"]: break
-                t_ = time.time(); g_ = claim_send(); PT["send"] += time.time() - t_
+                t_ = time.time(); g_ = guard(claim_send); PT["send"] += time.time() - t_
                 if g_: last_act = time.time()   # owner 1 Dec 19:40: new jobs are sent between collect groups, never wait for a whole pass
         heartbeat()
         open_ = [it for it in ITEMS.values() if not it.get("finished")]
