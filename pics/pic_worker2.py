@@ -6,6 +6,13 @@ CFG=json.loads(boot_get(sys.argv[1]));S3=LaneS3(None,CFG['folder']);ST='/tmp/s.j
 from playwright.sync_api import sync_playwright
 JS="()=>[...document.querySelectorAll('main img')].filter(e=>e.complete&&e.naturalWidth>=300&&!/^data:/.test(e.src)).map(e=>[e.currentSrc||e.src,e.naturalWidth,e.naturalHeight])"
 LIM=re.compile(r"you(.?ve)? (have )?reached (your|the) [\w ]{0,20}limit|wait until tomorrow|come back tomorrow|try again tomorrow|temporarily (blocked|restricted)",re.I);BUSY=re.compile(r"(couldn.t|could not|can.t|unable to) (be )?(made|create|make|generate)[^.]{0,60}(right now|at the moment)|try again later",re.I);LOG=re.compile(r'log in to continue|continue with facebook|confirm (it.s )?you',re.I)
+SEEN=[]
+def seen(g,t):   # 1 Jan: keep the real limit message (text + screenshot), once per run
+    if SEEN:return
+    SEEN.append(1)
+    try:
+        m=LIM.search(t);put(f"_limit_{CFG['name']}.txt",t[max(0,m.start()-500):m.end()+300].encode());put(f"_limit_{CFG['name']}.png",g.screenshot())
+    except Exception as e:print('seen',type(e).__name__,flush=True)
 put=lambda k,b:S3.put_object(Bucket='drive',Key=CFG['out']+k,Body=b);T0=time.time();Q=list(CFG['items']);W=[];n=bad=busy=row=nobox=0;pause=0;stop='';TABS=CFG.get('tabs',20)
 # tab closing: SEND up to TABS prompts at once, keep the chat links, CLOSE the tabs; COLLECT: open the chats again in groups, take the finished pictures, close
 body="()=>(document.querySelector('main')||document.body).innerText"
@@ -51,7 +58,7 @@ with sync_playwright() as p:
                     if '/prompt/' in g.url:break
                     time.sleep(1)
                 t=text(g,it)
-                if LIM.search(t):stop='LIMIT'
+                if LIM.search(t):seen(g,t);stop='LIMIT'
                 elif LOG.search(t):stop='LOGGED OUT'
                 if '/prompt/' in g.url:it['chat']=g.url.split('?')[0];it['v']=0;it['next']=it['at']+70;W.append(it)
                 elif not stop:
@@ -85,7 +92,7 @@ with sync_playwright() as p:
                 end(it,[w,h]);W.remove(it);G.remove(x);shut(g)
         for it,g in G:
             t=text(g,it);age=time.time()-it['at'];it['v']+=1
-            if LIM.search(t):stop='LIMIT';W.remove(it)
+            if LIM.search(t):seen(g,t);stop='LIMIT';W.remove(it)
             elif LOG.search(t):stop='LOGGED OUT';W.remove(it)
             elif BUSY.search(t.split('subject.')[-1]):W.remove(it);isbusy(it,age)
             elif it['v']>=5 or age>480:W.remove(it);end(it,[],t)
