@@ -286,12 +286,14 @@ QUICK = QUICK or re.sub(r"\D", "", ACCOUNT) in ("1", "2", "7", "10", "22", "23",
 FIRST = {"le1": 165, "lj1": 165, "ct1": 200, "st4": 220, "ho2": 180, "le2": 200, "lj2": 260, "ch1": 300, "la1": 330, "la2": 360, "la3": 400, "fi2": 330, "sa1": 300, "sa2": 340, "sa3": 340, "sc1": 400, "sc2": 380, "sc3": 440}   # a little before the fastest answers of 3700 measured ones
 LATE = int(re.sub(r"\D", "", ACCOUNT) or 0) % 2 == 1   # 28 Dec 18:50: long questions (whole film to read) never answered before 4.2 min and ALL of 80 got the reminder at 3 min, so the looks at 1 and 2 min found nothing. Odd accounts: first look at 3 min (reminder at once), next look 1 min later. Even accounts as before, to compare
 def is_long(it): return bool(re.match(r"(la|lb|fi|ch|sc|sa)\d", it["name"]))
+SLOW = re.compile(r'(gt|gc|mq)_')   # 1 Jan 2027 owner: come back when the answer is there. Measured: 5% are ready at 4.2 min, half at 7.8 min; looking after 1 min made 43% of the looks useless
 def first_look(it):
+    if SLOW.match(it['name']) and CFG.get('first_s'): return CFG['first_s'] if not it.get('nudged') else 60
     if TIMED: return 60 if it.get("nudged") else FIRST.get(it["name"][:3], 200)
     if LATE and is_long(it) and not it.get("nudged"): return 182
     return first_look_(it)
 def first_look_(it): return (200 if re.match(r"(st4|le1|lj1|fl2|ho2)", it["name"]) else 285) if CALM and not it.get("nudged") else 60
-def nudge_at(it): return FIRST.get(it["name"][:3], 200) if TIMED else 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
+def nudge_at(it): return CFG.get('nudge_s', 480) if SLOW.match(it['name']) and CFG.get('first_s') else FIRST.get(it["name"][:3], 200) if TIMED else 60 * min(8.5, 0.6 * it.get("max_min", 15)) if CALM else 180
 def claiming(): return not STOP["v"] and not os.path.exists(HE) and time.time() - T0 < SOFT and get(DIR + "STOP_ALL") is None and get(DIR + "STOP_" + CFG.get("name", "")) is None
 
 # ---------------- 6 Dec 2026 owner: CLIP jobs on the SAME text worker (Meta 10-22 only; lane.py decides who gets them) ----------------
@@ -736,7 +738,7 @@ with sync_playwright() as p:
                 if sd2: ans = sd2; stable = True; it["short_done"] = True
             if stable: finish(it, pg, True, ans)
             elif time.time() - it["sent_t"] > 60 * it.get("max_min", 15): finish(it, pg, False, ans)
-            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 60 if LATE and is_long(it) and time.time() - (it.get("nudged") or 0) < 40 else 45 if TIMED else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
+            if not it.get("finished"): it["next_check"] = time.time() + (5 if sd else 50 if SLOW.match(it['name']) and CFG.get('first_s') else 60 if LATE and is_long(it) and time.time() - (it.get("nudged") or 0) < 40 else 45 if TIMED else 40 if CALM else 15 if FAST else 30)   # owner 1 Dec 19:40: Meta answers in 3-4 min -> re-look every 30 s
             close(pg)
 
     def claim():
@@ -781,7 +783,10 @@ with sync_playwright() as p:
 
     log("worker", CFG.get("name"), "account", ACCOUNT, "tabs", TABS); heartbeat({"phase": "start"})
     last_collect = 0; last_act = time.time(); IDLE = 60 * CFG.get("idle_min", 20)
+    kidn = 0
     while True:
+        if KID is not None and KID.poll() is not None and kidn < 6 and not STOP["v"] and claiming():   # 1 Jan 2027: a crashed second hand stayed away for hours (accounts 1, 22, 23: half speed)
+            kidn += 1; KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"}); log("second hand started again", kidn)
         t_ = time.time()
         if claim_send(): last_act = time.time()
         PT["send"] += time.time() - t_
