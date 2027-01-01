@@ -105,8 +105,12 @@ def units(e,t,lg):   # 3 million is not 3 lakh; millions are not lakhs; a word l
     if re.search(r'\bmillions\b',l) and not re.search(r'\blakhs?\b',l) and re.search(LAK[lg],t) and not re.search(MIL[lg]+'|'+TEN[lg],t):return 'unit millions'
     if re.search(r'\b[A-Za-z]?[a-z]{3,}\b',re.sub(r'\{\w+\}','',e)) and not re.search('['+LANG[lg][1]+']',t):return 'not translated'
     return ''
+EW=[False]
+def words_ok(topic):   # letter, code and word questions: an English example word (cat, pen) stays English
+    EW[0]=bool(re.search(r"Input and Output|Analogy|Classification|Coding-Decoding|matching and sorting|letter|word|dictionar|alphabet|jumbl|vowel|spell",topic,re.I))
 def fault(e,t,lg):
     if not t:return 'missing'
+    if EW[0] and t.strip().lower()==e.strip().lower() and all(len(x.split())==1 for x in e.split(',')):return ''
     if sorted(re.findall(r'\{\w+\}',e))!=sorted(re.findall(r'\{\w+\}',t)):return 'brackets'
     if not same_numbers(e,t):return 'numbers'
     if u:=units(e,t,lg):return u
