@@ -103,19 +103,22 @@ def units(e,t,lg):   # 3 million is not 3 lakh; millions are not lakhs; a word l
     for w,D in(('million',MIL),('billion',BIL)):
         if re.search(r'\d[\d,.]*[ -]'+w,l) and not re.search(D[lg]+'|'+w,t,re.I):return 'unit '+w
     if re.search(r'\bmillions\b',l) and not re.search(r'\blakhs?\b',l) and re.search(LAK[lg],t) and not re.search(MIL[lg]+'|'+TEN[lg],t):return 'unit millions'
-    if re.search(r'\b[A-Za-z]?[a-z]{3,}\b',re.sub(r'\{\w+\}','',e)) and not re.search('['+LANG[lg][1]+']',t):return 'not translated'
+    if re.search(r'\b[A-Za-z]?[a-z]{3,}\b',nof(re.sub(r'\{\w+\}','',e))) and not re.search('['+LANG[lg][1]+']',t):return 'not translated'
     return ''
+def nof(e):return re.sub(r'(?<![A-Za-z])(?:cosec|sin|cos|tan|cot|sec|csc|sqrt|theta|alpha|beta|log)(?![a-wyz]|x[a-z])',' ',e)   # 2 Jan 2027: formula words stay as they are
 EW=[False]
 def words_ok(topic):   # letter, code and word questions: an English example word (cat, pen) stays English
+    EW[1:]=[bool(re.search(r'Input and Output|Coding-Decoding',topic))]
     EW[0]=bool(re.search(r"Input and Output|Analogy|Classification|Coding-Decoding|matching and sorting|letter|word|dictionar|alphabet|jumbl|vowel|spell",topic,re.I))
 def fault(e,t,lg):
     if not t:return 'missing'
     if EW[0] and t.strip().lower()==e.strip().lower() and all(len(x.split())==1 for x in e.split(',')):return ''
+    if EW[1:]==[True] and t.strip()==e.strip() and not re.search(r'[.?!]$',e.strip()):return ''   # word-machine rows (pen 42 apple book 30) stay English
     if sorted(re.findall(r'\{\w+\}',e))!=sorted(re.findall(r'\{\w+\}',t)):return 'brackets'
     if not same_numbers(e,t):return 'numbers'
     if u:=units(e,t,lg):return u
     if re.search('['+''.join(x[1] for g,x in LANG.items() if g!=lg)+']',t):return 'other script'
-    w=re.findall('[A-Za-z]{4,}',re.sub(r'\{\w+\}','',e));w=[x for x in w if not x.isupper()]   # puzzle words like SODLIER stay English
+    w=re.findall('[A-Za-z]{4,}',nof(re.sub(r'\{\w+\}','',e)));w=[x for x in w if not x.isupper()]   # puzzle words like SODLIER stay English
     if len(w)>1 and len(re.findall(f'[{LANG[lg][1]}]',t))<3:return 'not translated'
     if len(t)>2.6*len(e)+12:return 'length'
     return ''
