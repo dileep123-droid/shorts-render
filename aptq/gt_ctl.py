@@ -1,7 +1,7 @@
 # controller for text jobs: sends, collects, checks. Texts, state and results live on Google Drive. This log shows counts only.
 import sys,json,time,re,os,collections,gzip,io,urllib.request
 exec(open('drive_only.py',encoding='utf-8').read());from gt_lib import *
-SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG=set(ACS);PQ=lambda a:40;LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
+SH=os.environ['SHARD'];ACS=os.environ['ACCS'].split();MAXW=int(os.environ.get('MAXW','19'));PER=int(os.environ.get('PER','12'));BIG=set(ACS);PQ=lambda a:60 if a in DEEP else 40;DEEP=set();LIMIT=float(os.environ.get('HOURS','4.5'))*3600;ONLY=os.environ.get('ONLY','')
 W_='s2work/ai_lane/workers/'
 def log(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
 def gh(p,d=None):
@@ -99,24 +99,26 @@ while time.time()-T0<LIMIT:
         elif time.time()-j['t']>32*60:fail(q,j,'no answer from the worker')
     flush();tr=time.time()-tr
     if time.time()-lastr>90:
-        lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] if (m:=re.search(r'/w(\d+)_',x['display_title'])) and m[1] in ACS}
+        lastr=time.time();cl={m[1] for st in('in_progress','queued') for x in gh(f'/actions/runs?status={st}&per_page=100')['workflow_runs'] for m in re.finditer(r'/w(\d+)_',x['display_title']) if m[1] in ACS}
         for q in ORDER:   # work that waits at an account without a running worker goes to another account
             j=J[q]
             if j['st']=='wait' and j['a'] not in cl and time.time()-j['t']>300:j['st']='new'
     left=[q for q in ORDER if J[q]['st']=='new'] if time.time()-T0<LIMIT-900 else []
     left.sort(key=lambda q:J[q]['step']!='check');wn=collections.Counter(j['a'] for j in J.values() if j['st']=='wait');free=[a for a in ACS if a not in Z['off']]
-    SEND=[];CAP=max(4,-(-(len(left)+sum(wn.values()))//max(1,min(MAXW,len(free)))))   # equal shares
+    NEWW=[];SEND=[];CAP=max(4,-(-(len(left)+sum(wn.values()))//max(1,min(MAXW,len(free)))))   # equal shares
     for a in sorted(free,key=lambda a:(a not in cl,wn[a])):
         if not left:break
         if a not in cl:
             if len(cl)>=MAXW:continue
             n=f"w{a}_{time.strftime('%d%H%M%S')}";kk=W_+n+'.json'
-            put(kk,json.dumps({'name':n,'session':f's2work/meta_tunnel/session_{a}.json','ua':UA.get(a),'tabs':PER,'dir':f'{W_}w{a}/','race':False,'lane':'drive','folder':S.folder,'idle_min':25,'max_min':270,'hard_min':290}));gh('/actions/workflows/meta_worker.yml/dispatches',{'ref':'main','inputs':{'job':kk}});cl.add(a);log('worker started');time.sleep(1)
+            put(kk,json.dumps({'name':n,'session':f's2work/meta_tunnel/session_{a}.json','ua':UA.get(a),'tabs':PER,'dir':f'{W_}w{a}/','race':False,'lane':'drive','folder':S.folder,'idle_min':25,'max_min':270,'hard_min':290,'first_s':230,'nudge_s':480,'quick':True}));NEWW.append(kk);DEEP.add(a);cl.add(a)
         while wn[a]<min(PQ(a),CAP) and left:
             q=next((x for x in left[:300] if J[x].get('by')!=a and a not in J[x].get('used',[])),None)   # the checker is always another account
             if not q:break
             left.remove(q);j=J[q];nm=f"gt_{re.sub('[^A-Za-z0-9]','_',q)}_{int(time.time()*10)%10000000}"
             SEND.append((q,f'{W_}w{a}/inbox/{nm}.json',json.dumps({'name':nm,'prompt':prompt(q,j),'out':f's2work/ai_lane/{nm}/','max_min':50 if a in BIG else 25,'need':'DONE'},ensure_ascii=False)));j.update(st='wait',a=a,nm=nm,t=time.time());wn[a]+=1
+    for i in range(0,len(NEWW),2):   # 1 Jan 2027: two accounts share one GitHub place
+        gh('/actions/workflows/meta_worker.yml/dispatches',{'ref':'main','inputs':{'job':','.join(NEWW[i:i+2])}});log('place started with',len(NEWW[i:i+2]),'accounts');time.sleep(1)
     def sd(x):
         try:put(x[1],x[2]);return None
         except Exception as e:log('retry send',type(e).__name__);return x[0]
