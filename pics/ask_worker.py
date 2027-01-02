@@ -15,17 +15,8 @@ JS="()=>[...document.querySelectorAll('main img')].filter(e=>e.complete&&e.natur
 put=lambda k,b:S3.put_object(Bucket='drive',Key=CFG['out']+k,Body=b);n=0
 with sync_playwright() as p:
     b=p.chromium.launch(headless=True,args=['--disable-blink-features=AutomationControlled']);c=b.new_context(storage_state=ST,user_agent=CFG.get('ua') or None,viewport={'width':1280,'height':900},locale='en-IN',timezone_id='Asia/Kolkata');P=[]
-    for it in CFG['items']:
-        d=IMG(it['img']);x='png' if d[:4]==b'\x89PNG' else 'webp' if d[8:12]==b'WEBP' else 'jpg';f=f"/tmp/{it['id']}.{x}";open(f,'wb').write(d)
-        g=c.new_page();g.set_default_timeout(45000);r={'id':it['id']}
-        try:
-            g.goto('https://www.meta.ai/',wait_until='domcontentloaded');e=g.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first;e.wait_for(state='visible');time.sleep(3)
-            i=g.locator('input[type=file]');r['inputs']=i.count();i.first.set_input_files(f);time.sleep(9);r['thumb']=g.evaluate("()=>[...document.querySelectorAll('img')].filter(e=>/^blob:|scontent|fbcdn/.test(e.src)).length")
-            e.click();g.keyboard.insert_text(it['prompt']);time.sleep(1.5);g.keyboard.press('Enter');time.sleep(4);P.append([it,g,time.time(),r,'',0])
-        except Exception as z:r['err']=type(z).__name__+str(z)[:200];put(it['id']+'.json',json.dumps(r).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read())
-    print('asked',len(P),flush=True)
-    while P:
-        time.sleep(8)
+    def sweep():   # 2 Jan: answers are read while the next pictures are asked
+        global n
         for x in P[:]:
             it,g,t,r,old,same=x
             try:txt=g.evaluate("()=>(document.querySelector('main')||document.body).innerText")+'\n@@PRE@@\n'+'\n@@\n'.join(g.evaluate("()=>[...document.querySelectorAll('main pre')].map(e=>e.textContent)"));I=g.evaluate(JS)
@@ -38,4 +29,16 @@ with sync_playwright() as p:
                         try:q=c.request.get(u);put(f"{it['id']}_{j}.img",q.body());r['imgs'].append([w,h])
                         except Exception:pass
                 r.update(text=txt,sec=round(time.time()-t));put(it['id']+'.json',json.dumps(r,ensure_ascii=False).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read());n+=1;P.remove(x);g.close()
+    for it in CFG['items']:
+        d=IMG(it['img']);x='png' if d[:4]==b'\x89PNG' else 'webp' if d[8:12]==b'WEBP' else 'jpg';f=f"/tmp/{it['id']}.{x}";open(f,'wb').write(d)
+        g=c.new_page();g.set_default_timeout(45000);r={'id':it['id']}
+        try:
+            g.goto('https://www.meta.ai/',wait_until='domcontentloaded');e=g.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first;e.wait_for(state='visible');time.sleep(3)
+            i=g.locator('input[type=file]');r['inputs']=i.count();i.first.set_input_files(f);time.sleep(9);r['thumb']=g.evaluate("()=>[...document.querySelectorAll('img')].filter(e=>/^blob:|scontent|fbcdn/.test(e.src)).length")
+            e.click();g.keyboard.insert_text(it['prompt']);time.sleep(1.5);g.keyboard.press('Enter');time.sleep(4);P.append([it,g,time.time(),r,'',0])
+        except Exception as z:r['err']=type(z).__name__+str(z)[:200];put(it['id']+'.json',json.dumps(r).encode());g.screenshot(path='/tmp/a.png');put(it['id']+'.png',open('/tmp/a.png','rb').read())
+        sweep()
+    print('asked',len(CFG['items']),'read',n,flush=True)
+    while P:
+        time.sleep(8);sweep()
     print('END',n,flush=True);b.close()
