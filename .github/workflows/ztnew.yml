@@ -1,0 +1,13 @@
+name: ztnew
+on: {workflow_dispatch: {inputs: {parts: {required: true}, n: {required: true}}}}
+permissions: {contents: read}
+jobs:
+  z:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {part: "${{ fromJSON(inputs.parts) }}"}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q google-api-python-client google-auth > /dev/null
+      - run: python zipt/zipt_new.py
+        env: {DRIVE_LANE: "${{ secrets.DRIVE_LANE }}", PART: "${{ matrix.part }}", PARTS: "${{ inputs.n }}", JOB: 1TZ4JasTjNotSuKpngiF4PVNSbHJ9-wwQ}
