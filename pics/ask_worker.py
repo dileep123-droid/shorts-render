@@ -3,13 +3,20 @@ import json,os,sys,time,re
 sys.excepthook=lambda t,v,b:print('worker error',t.__name__,flush=True)
 exec(open('drive_only.py',encoding='utf-8').read())
 CFG=json.loads(boot_get(sys.argv[1]));S3=LaneS3(None,CFG['folder']);ST='/tmp/s.json';open(ST,'wb').write(S3.get_object(Bucket='drive',Key=CFG['session'])['Body'].read())
+def IMG(k):   # 2 Jan: the picture may be in an older text folder: looked up by its name in the whole Drive
+    for n in range(5):
+        try:
+            f=S3._ex(S3.d.files().list(q=f"name='{k}' and trashed=false",orderBy='modifiedTime desc',pageSize=1,fields='files(id)'))['files'];return S3._ex(S3.d.files().get_media(fileId=f[0]['id']))
+        except Exception:
+            if n==4:raise
+            time.sleep(15)
 from playwright.sync_api import sync_playwright
 JS="()=>[...document.querySelectorAll('main img')].filter(e=>e.complete&&e.naturalWidth>=300&&!/^(data|blob):/.test(e.src)).map(e=>[e.currentSrc||e.src,e.naturalWidth,e.naturalHeight])"
 put=lambda k,b:S3.put_object(Bucket='drive',Key=CFG['out']+k,Body=b);n=0
 with sync_playwright() as p:
     b=p.chromium.launch(headless=True,args=['--disable-blink-features=AutomationControlled']);c=b.new_context(storage_state=ST,user_agent=CFG.get('ua') or None,viewport={'width':1280,'height':900},locale='en-IN',timezone_id='Asia/Kolkata');P=[]
     for it in CFG['items']:
-        d=S3.get_object(Bucket='drive',Key=it['img'])['Body'].read();x='png' if d[:4]==b'\x89PNG' else 'webp' if d[8:12]==b'WEBP' else 'jpg';f=f"/tmp/{it['id']}.{x}";open(f,'wb').write(d)
+        d=IMG(it['img']);x='png' if d[:4]==b'\x89PNG' else 'webp' if d[8:12]==b'WEBP' else 'jpg';f=f"/tmp/{it['id']}.{x}";open(f,'wb').write(d)
         g=c.new_page();g.set_default_timeout(45000);r={'id':it['id']}
         try:
             g.goto('https://www.meta.ai/',wait_until='domcontentloaded');e=g.locator("[data-lexical-editor]:visible, [contenteditable='true']:visible, textarea:visible").first;e.wait_for(state='visible');time.sleep(3)
