@@ -22,11 +22,11 @@ jobs:
         env:
           RUN_MIN: ${{ inputs.run_min || '280' }}
           ONLY: ${{ inputs.only }}
-          MAXW: "4"
+          MAXW: "11"
           PER: ${{ inputs.per || '12' }}
           SHARD: "123"
-          ACCS: "4 5 6 8"
-          LANE: 1YydulDOpkKJodlPlL3KEziEZ50CkK4HG
+          ACCS: "10 12 21 26 30 32 36 52 53 55 58"
+          LANE: 1Cb873xZPR4l7U1tNs0_Nl5hmnaJSNzwE
           OUTF: 1MCFprdEs4A7-wg1z8N25veWGmSQ0UpSi
           PYTHONUTF8: "1"
           DRIVE_LANE: ${{ secrets.DRIVE_LANE }}
