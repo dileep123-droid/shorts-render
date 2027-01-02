@@ -614,7 +614,7 @@ with sync_playwright() as p:
         except Exception: full = ""
         try: links = [] if it.get("followup") else pg.evaluate("(snip)=>{window.__links=[1]; (" + JS_ANSWER + ")(snip); return window.__links;}", snip(it))
         except Exception: links = []
-        LITE = it["name"].startswith(("apt_", "hd", "mt_", "gt_", "gc_"))   # 31 Dec: these jobs need only the answer (fewer Drive writes)
+        LITE = it["name"].startswith(("apt_", "hd", "mt_", "gt_", "gc_", "nt_", "exL"))   # 31 Dec: these jobs need only the answer (fewer Drive writes)
         put(it["out"] + "answer.md", ans)
         if not LITE: put(it["out"] + "page_full.txt", full); put(it["out"] + "links.json", json.dumps(links, ensure_ascii=False), "application/json")
         m = re.search(r"Answered with (\d+) sub-?agents", full or "", re.I)
