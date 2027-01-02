@@ -51,13 +51,23 @@ ACCOUNT = CFG["session"].rsplit("/", 1)[-1]; BASE = "https://www.meta.ai"
 import zlib, subprocess
 HANDS = True;   # 28 Dec 10:36: two browsers gave 5-6 answers a minute, one gave 3.1 -> everyone except the six timed ones (still being compared)
 HAND = int(os.environ.get("HAND", "0")); KID = None; HF = "/tmp/hand1.json"; HE = "/tmp/hands_end"
+# 2 Jan 2027 08:20 owner "60 workers x 20 tabs must be faster": measured 11 s to send + 5 s per look, one after another in each hand, idle 2% -> NH hands share the same 20 tabs (4 x 5)
+NH = max(2, min(5, int(CFG.get("hands") or 4))); KIDS = {}
+def kid(h): return subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": str(h)})
+def hf(h): return "/tmp/hand%d.json" % h
 if HANDS:
-    TABS = max(1, TABS // 2)
-    if HAND == 0: KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"})
-def mine_(key): return not HANDS or (HAND == 0 and KID.poll() is not None) or zlib.crc32(key.rsplit("/", 1)[-1].encode()) % 2 == HAND
-def hand1():
-    try: return json.load(open(HF)) if KID is not None else {}
-    except Exception: return {}
+    TABS = max(1, TABS // NH)
+    if HAND == 0: KIDS = {h: kid(h) for h in range(1, NH)}; KID = KIDS[1]
+    else: time.sleep(25 * HAND)   # 2 Jan: four browsers starting together overloaded the computer and the first questions failed
+def mine_(key):
+    h = zlib.crc32(key.rsplit("/", 1)[-1].encode()) % NH
+    return not HANDS or h == HAND or (HAND == 0 and KIDS[h].poll() is not None)   # the share of a dead hand goes to hand 0
+def hand_notes():
+    o = []
+    for h in KIDS:
+        try: o.append(json.load(open(hf(h))))
+        except Exception: pass
+    return o
 QUICK = bool(CFG.get("quick"))   # 27 Dec: shorter waits while sending, 4 accounts first; without the flag nothing changes
 FAST = CFG.get("fast", True)   # 2 Dec 06:40: Meta 8 test = 52 done vs 24 on Meta 9 (same 10 tabs), 0 failures -> all accounts
 # 28 Dec 10:45 owner: come back when the answer can really be there (short questions early, long ones later) and fill the gap with new questions. TIMED accounts also save their files in the background:
@@ -276,14 +286,16 @@ def heartbeat(extra=None):
     if CLIPS_ON: hb.update(clips=1, clip_off=CLIP["off"])   # 6 Dec clips: lane feeds clip jobs ONLY to a worker that reports clips=1
     if extra: hb.update(extra)
     hb["pt"] = {k_: round(v_) for k_, v_ in PT.items()}; hb["timed"] = TIMED; hb["late"] = LATE; hb["wq"] = WQ.qsize()
-    if HANDS and HAND == 1:
-        json.dump(hb, open(HF + "t", "w")); os.replace(HF + "t", HF); return
-    h1 = hand1()
-    if h1:
+    if HANDS and HAND:
+        json.dump(hb, open(hf(HAND) + "t", "w")); os.replace(hf(HAND) + "t", hf(HAND)); return
+    for h1 in hand_notes():
         for k_ in ("open", "claimed", "sent", "done", "failed"): hb[k_] = hb.get(k_, 0) + h1.get(k_, 0)
-        hb["tabs"] = 2 * TABS; hb["hands"] = 2; hb["done1"] = h1.get("done", 0); hb["account_stop"] = hb["account_stop"] or h1.get("account_stop", "")
-        if hb["account_stop"]: hb["claiming"] = False
-    if h1.get("account_stop") and not STOP["v"]: STOP["v"] = h1["account_stop"]
+        hb.setdefault("by_hand", []).append(h1.get("done", 0)); hb["account_stop"] = hb["account_stop"] or h1.get("account_stop", "")
+        if h1.get("account_stop") and not STOP["v"]: STOP["v"] = h1["account_stop"]
+    if KIDS: hb["tabs"] = NH * TABS; hb["hands"] = NH
+    if hb["account_stop"]: hb["claiming"] = False
+    try: hb["load"] = os.getloadavg()[0]; hb["mem_free_mb"] = int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read())[1]) // 1024
+    except Exception: pass
     put(DIR + "hb_" + CFG.get("name", "x") + ".json", json.dumps(hb), "application/json")   # one heartbeat file per worker run
 # 28 Dec 2026 owner: "send, close, come back after about 5 minutes". Measured on 7500 answers: normal answers need 5-8 min (short kinds 3-5), but every chat was reopened after 1 min and half of them got "Could you please reply" at 3 min.
 CALM = False   # 28 Dec 09:30: coming back after about 5 minutes gave 2.4 to 2.8 answers a minute, coming back after 1 minute 3.0 (same 13 minutes, 37 workers)
@@ -808,8 +820,8 @@ with sync_playwright() as p:
     last_collect = 0; last_act = time.time(); IDLE = 60 * CFG.get("idle_min", 20)
     kidn = 0
     while True:
-        if KID is not None and KID.poll() is not None and kidn < 6 and not STOP["v"] and claiming():   # 1 Jan 2027: a crashed second hand stayed away for hours (accounts 1, 22, 23: half speed)
-            kidn += 1; KID = subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "HAND": "1"}); log("second hand started again", kidn)
+        for h_ in KIDS:   # a crashed hand is started again
+            if KIDS[h_].poll() is not None and kidn < 6 and not STOP["v"] and claiming(): kidn += 1; KIDS[h_] = kid(h_); log("hand", h_, "started again", kidn)
         t_ = time.time()
         if guard(claim_send): last_act = time.time()
         PT["send"] += time.time() - t_
@@ -834,10 +846,11 @@ with sync_playwright() as p:
     for it in ITEMS.values():
         if not it.get("finished"):
             R[it["name"]]["state"] = "SENT, NOT COLLECTED" if it.get("chat") else "NOT STARTED (worker exit)"; save_item(it)
-    if KID is not None:   # hand 1 collects what it has sent, then the worker ends
+    if KIDS:   # the other hands collect what they have sent, then the worker ends
         open(HE, "w").write("1")
-        while KID.poll() is None and time.time() - T0 < HARD + 300: heartbeat({"claiming": False}); time.sleep(10)
-        if KID.poll() is None: KID.terminate()
+        while any(k.poll() is None for k in KIDS.values()) and time.time() - T0 < HARD + 300: heartbeat({"claiming": False}); time.sleep(10)
+        for k in KIDS.values():
+            if k.poll() is None: k.terminate()
     heartbeat({"exited": True})
     t_ = time.time()
     while TIMED and WQ.unfinished_tasks and time.time() - t_ < 300: time.sleep(1)   # everything saved before the end
